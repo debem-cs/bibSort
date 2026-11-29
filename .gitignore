@@ -1,0 +1,23 @@
+# Database & SQLite WAL files
+bibsort.db
+bibsort.db-wal
+bibsort.db-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Secrets & local credentials
+credentials.txt
+credentials.txt.tmp
+.env
+
+# Cloud sync conflict backups
+*.conflict*
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/

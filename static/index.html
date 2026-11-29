@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BibSort — Biblioteca Musical Inteligente</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand" onclick="navigate('explore')">
+        <div class="brand-icon">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+            <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.59 14.42c-.18.3-.56.39-.86.21-2.36-1.44-5.33-1.77-8.83-.97-.34.08-.68-.13-.76-.47-.08-.34.13-.68.47-.76 3.83-.87 7.12-.5 9.77 1.13.3.18.39.56.21.86zm1.22-2.72c-.23.37-.71.49-1.08.26-2.7-1.66-6.82-2.14-10.01-1.17-.42.13-.86-.11-.99-.53-.13-.42.11-.86.53-.99 3.65-1.11 8.19-.57 11.29 1.34.37.23.49.71.26 1.09zm.11-2.83C14.68 8.95 9.37 8.78 6.29 9.71c-.5.15-1.02-.13-1.17-.62-.15-.5.13-1.02.62-1.17 3.54-1.07 9.41-.87 13.12 1.34.45.27.59.85.33 1.3-.27.45-.85.59-1.27.31z"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">BibSort</div>
+          <div class="brand-sub">Spotify • MB • Discogs</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-route="explore" onclick="navigate('explore')">
+          <span class="nav-ico">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="11" cy="18" r="2" fill="currentColor"/></svg>
+          </span>
+          Explorar & Filtros
+        </button>
+        <button class="nav-item" data-route="artists" onclick="navigate('artists')">
+          <span class="nav-ico">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M5 20c0-3.5 3.1-6 7-6s7 2.5 7 6"/></svg>
+          </span>
+          Artistas
+        </button>
+        <button class="nav-item" data-route="playlists" onclick="navigate('playlists')">
+          <span class="nav-ico">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="16" y2="6"/><line x1="4" y1="12" x2="16" y2="12"/><line x1="4" y1="18" x2="12" y2="18"/><circle cx="18" cy="17" r="2.5"/><path d="M20.5 17V9l-3 1"/></svg>
+          </span>
+          Playlists
+        </button>
+        <button class="nav-item" data-route="labels" onclick="navigate('labels')">
+          <span class="nav-ico">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
+          </span>
+          Selos & Gravadoras
+        </button>
+        <button class="nav-item" data-route="people" onclick="navigate('people')">
+          <span class="nav-ico">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14c2.2.3 4.5 1.8 4.5 4.5"/></svg>
+          </span>
+          Pessoas & Créditos
+        </button>
+        <button class="nav-item" data-route="hygiene" onclick="navigate('hygiene')">
+          <span class="nav-ico">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/><polyline points="9 12 11 14 15 10"/></svg>
+          </span>
+          Higiene & Auditoria
+        </button>
+        <button class="nav-item" data-route="insights" onclick="navigate('insights')">
+          <span class="nav-ico">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+          </span>
+          Panorama
+        </button>
+        <button class="nav-item" data-route="settings" onclick="navigate('settings')">
+          <span class="nav-ico">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </span>
+          Credenciais
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <!-- Sync Status Widget -->
+      <div class="sync-card" id="syncCard">
+        <div class="sync-header" style="cursor:pointer;" onclick="navigate('sync')" title="Abrir painel de acompanhamento ao vivo">
+          <span class="sync-title">Sincronização ↗</span>
+          <span class="sync-badge" id="syncBadge">Idle</span>
+        </div>
+        <div class="sync-stats" id="syncStats" style="cursor:pointer;" onclick="navigate('sync')">
+          <div><strong id="statAlbums">0</strong> álbuns</div>
+          <div><strong id="statArtists">0</strong> artistas</div>
+        </div>
+        <div class="sync-enrich-meta" id="syncEnrichMeta" style="cursor:pointer;" onclick="navigate('sync')">
+          MB: 0% • Discogs: 0%
+        </div>
+        <div class="progress-track" style="cursor:pointer;" onclick="navigate('sync')">
+          <div class="progress-fill" id="syncProgressFill" style="width: 0%"></div>
+        </div>
+        <div class="sync-msg" id="syncMsg">Pronto para sincronizar</div>
+        <div class="sync-actions">
+          <button class="btn btn-primary btn-sm" id="btnSyncAll" onclick="startSync('all')">Tudo</button>
+          <button class="btn btn-secondary btn-sm" id="btnSyncEnrich" onclick="startSync('enrich')" title="Enriquecer base atual no MusicBrainz e Discogs sem sincronizar o Spotify antes">Só MB/DG</button>
+          <button class="btn btn-ghost btn-sm" id="btnSyncSp" onclick="startSync('spotify')" title="Importar apenas a biblioteca do Spotify (rápido)">Spotify</button>
+          <button class="btn btn-danger btn-sm hidden" id="btnSyncStop" onclick="stopSync()">Pausar</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="nav-history">
+          <button class="icon-btn" onclick="history.back()" title="Voltar">‹</button>
+          <button class="icon-btn" onclick="history.forward()" title="Avançar">›</button>
+        </div>
+        <form class="search-bar" onsubmit="submitGlobalSearch(event)">
+          <span class="search-ico" style="display:flex; color:var(--text-muted);">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+          </span>
+          <input
+            type="text"
+            id="globalSearchInput"
+            placeholder="Buscar artistas, álbuns, músicas, selos, produtores ou fora da biblioteca..."
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn-ghost btn-xs">Buscar</button>
+        </form>
+        <div class="topbar-right">
+          <span class="pill-info" id="topStatsPill">Carregando...</span>
+        </div>
+      </header>
+
+      <main class="content" id="appContent">
+        <div class="loading-state">Carregando biblioteca...</div>
+      </main>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="playlistModal" onclick="if(event.target===this) closeSmartPlaylistModal()">
+    <div class="modal-dialog" id="playlistModalBody"></div>
+  </div>
+  <div class="toast hidden" id="toast"></div>
+  <script src="/static/hygiene.js"></script>
+  <script src="/static/playlists.js"></script>
+  <script src="/static/insights.js"></script>
+  <script src="/static/settings.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
