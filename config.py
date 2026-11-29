@@ -113,10 +113,13 @@ class Credentials:
     def get_public_status(self) -> dict[str, object]:
         dg = self.discogs_token
         masked_dg = f"{dg[:4]}...{dg[-4:]}" if len(dg) > 10 else ("***" if dg else "")
+        sp = self.spotify_client_id
+        masked_sp = f"{sp[:4]}...{sp[-4:]}" if len(sp) > 10 else ("***" if sp else "")
         return {
             "file_exists": self.path.exists(),
             "file_path": str(self.path),
-            "spotify_client_id": self.spotify_client_id,
+            "spotify_configured": bool(sp),
+            "spotify_masked": masked_sp,
             "spotify_has_tokens": bool(self.spotify_refresh_token or self.spotify_access_token),
             "discogs_configured": bool(dg),
             "discogs_masked": masked_dg,

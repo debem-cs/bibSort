@@ -11,7 +11,7 @@ from typing import Any
 from clients.discogs import DiscogsClient
 from clients.musicbrainz import MusicBrainzClient
 from clients.spotify import SpotifyClient
-from db import Database, extract_year, normalize_country_code, normalize_text
+from db import Database, clean_track_title, extract_year, normalize_country_code, normalize_text
 
 EDITION_SUFFIX_RE = re.compile(
     r"\s*(?:"
@@ -750,14 +750,30 @@ class SyncEngine:
         dg_release_id = al.get("discogs_release_id")
 
         with self.db.session() as conn:
-            # Propagate artist MBID if missing
-            if primary_artist and not primary_artist.get("mbid"):
-                ac = rg.get("artist-credit") or []
-                if ac and isinstance(ac[0], dict) and ac[0].get("artist"):
-                    conn.execute(
-                        "UPDATE artists SET mbid=COALESCE(mbid, ?) WHERE id=?",
-                        (ac[0]["artist"].get("id"), primary_artist["id"]),
-                    )
+            # Propagate artist MBID only when the MB artist-credit name matches the local artist
+            ac = rg.get("artist-credit") or []
+            if ac:
+                alb_arts = conn.execute(
+                    "SELECT ar.id, ar.name, ar.mbid FROM album_artists aa JOIN artists ar ON ar.id=aa.artist_id WHERE aa.album_id=?",
+                    (album_id,),
+                ).fetchall()
+                for local_ar in alb_arts:
+                    if local_ar["mbid"]:
+                        continue
+                    local_norm = normalize_text(local_ar["name"])
+                    if not local_norm:
+                        continue
+                    for credit in ac:
+                        if not isinstance(credit, dict) or not credit.get("artist"):
+                            continue
+                        mb_art = credit["artist"]
+                        mb_names = {normalize_text(mb_art.get("name")), normalize_text(credit.get("name"))}
+                        if local_norm in mb_names and mb_art.get("id"):
+                            conn.execute(
+                                "UPDATE artists SET mbid=COALESCE(mbid, ?) WHERE id=?",
+                                (mb_art["id"], local_ar["id"]),
+                            )
+                            break
 
             for g in rg.get("genres") or []:
                 self.db.add_tag(conn, "album", album_id, "mb_genre", g.get("name"), g.get("count", 1))
@@ -1022,28 +1038,97 @@ class SyncEngine:
             sp_tr = await self.spotify.get_track(tr["spotify_id"])
             isrc = ((sp_tr or {}).get("external_ids") or {}).get("isrc")
 
+        cleaned_title = clean_track_title(tr["title"])
         rec_mbid = tr.get("mb_recording_id")
-        if not rec_mbid and isrc:
+        candidate_rec_ids: list[str] = []
+        if rec_mbid:
+            candidate_rec_ids.append(rec_mbid)
+        if not candidate_rec_ids and isrc:
             recs = await self.mb.search_recording_by_isrc(isrc)
-            if recs:
-                rec_mbid = recs[0].get("id")
-        if not rec_mbid:
+            for r in recs[:3]:
+                if r.get("id") and r["id"] not in candidate_rec_ids:
+                    candidate_rec_ids.append(r["id"])
+        if not candidate_rec_ids:
             recs = await self.mb.search_recording(artist_name, tr["title"])
-            if recs and int(recs[0].get("score") or 0) >= 85:
-                rec_mbid = recs[0].get("id")
+            for r in recs[:3]:
+                if int(r.get("score") or 0) >= 85 and r.get("id") and r["id"] not in candidate_rec_ids:
+                    candidate_rec_ids.append(r["id"])
+        if not candidate_rec_ids and cleaned_title and cleaned_title.lower() != (tr["title"] or "").strip().lower():
+            recs = await self.mb.search_recording(artist_name, cleaned_title)
+            for r in recs[:3]:
+                if int(r.get("score") or 0) >= 80 and r.get("id") and r["id"] not in candidate_rec_ids:
+                    candidate_rec_ids.append(r["id"])
 
-        if not rec_mbid:
+        rec = None
+        work_mbid = None
+        for cid in candidate_rec_ids:
+            cand_rec = await self.mb.lookup_recording(cid)
+            if not cand_rec:
+                continue
+            if rec is None:
+                rec = cand_rec
+                rec_mbid = cid
+            for rel in cand_rec.get("relations") or []:
+                if rel.get("work") and rel["work"].get("id"):
+                    work_mbid = rel["work"]["id"]
+                    rec = cand_rec
+                    rec_mbid = cid
+                    break
+            if work_mbid:
+                break
+
+        # If the first recording had no Work link, try a cleaned-title recording search to find the Work
+        if not work_mbid and cleaned_title:
+            recs_clean = await self.mb.search_recording(artist_name, cleaned_title)
+            for r in recs_clean[:3]:
+                cid = r.get("id")
+                if not cid or cid in candidate_rec_ids or int(r.get("score") or 0) < 80:
+                    continue
+                cand_rec = await self.mb.lookup_recording(cid)
+                if not cand_rec:
+                    continue
+                if rec is None:
+                    rec = cand_rec
+                    rec_mbid = cid
+                for rel in cand_rec.get("relations") or []:
+                    if rel.get("work") and rel["work"].get("id"):
+                        work_mbid = rel["work"]["id"]
+                        rec = cand_rec
+                        rec_mbid = cid
+                        break
+                if work_mbid:
+                    break
+
+        # Direct Work search fallback if recording had no linked Work (common on older/live Brazilian recordings)
+        if not work_mbid and cleaned_title and len(normalize_text(cleaned_title)) >= 4:
+            target_wnorm = normalize_text(cleaned_title)
+            works_found = await self.mb.search_work(cleaned_title)
+            exact_works = [
+                w for w in works_found
+                if w.get("id") and int(w.get("score") or 0) >= 95 and normalize_text(w.get("title")) == target_wnorm
+            ]
+            if len(exact_works) == 1:
+                work_mbid = exact_works[0]["id"]
+            elif exact_works:
+                ar_norm = normalize_text(artist_name)
+                for w in exact_works[:3]:
+                    wd = await self.mb.lookup_work(w["id"])
+                    if not wd:
+                        continue
+                    # Match if any artist relation or recording mentions our artist
+                    rel_artists = [
+                        normalize_text((r.get("artist") or {}).get("name"))
+                        for r in (wd.get("relations") or [])
+                        if r.get("artist")
+                    ]
+                    if ar_norm and any(ar_norm in rn or rn in ar_norm for rn in rel_artists if rn):
+                        work_mbid = w["id"]
+                        break
+
+        if not rec_mbid and not work_mbid:
             with self.db.session() as conn:
                 conn.execute("UPDATE tracks SET isrc=COALESCE(?, isrc), enriched_mb=1, updated_at=? WHERE id=?", (isrc, int(time.time()), track_id))
             return
-
-        rec = await self.mb.lookup_recording(rec_mbid)
-        work_mbid = None
-        if rec:
-            for rel in rec.get("relations") or []:
-                if rel.get("work") and rel["work"].get("id"):
-                    work_mbid = rel["work"]["id"]
-                    break
 
         work_data = await self.mb.lookup_work(work_mbid) if work_mbid else None
         rating = (rec or {}).get("rating") or {}
@@ -1074,6 +1159,27 @@ class SyncEngine:
                             detail=", ".join(rel.get("attributes") or []),
                             mbid=rel["artist"].get("id"),
                         )
+                # On-demand: link other local tracks whose MB recording ID or cleaned title matches this Work
+                work_title_norm = normalize_text(clean_track_title(work_data.get("title") or tr["title"]))
+                work_rec_ids = [
+                    rel["recording"]["id"]
+                    for rel in (work_data.get("relations") or [])
+                    if rel.get("recording") and rel["recording"].get("id")
+                ]
+                if work_rec_ids:
+                    ph = ",".join("?" for _ in work_rec_ids)
+                    conn.execute(
+                        f"UPDATE tracks SET mb_work_id=? WHERE mb_work_id IS NULL AND mb_recording_id IN ({ph})",
+                        [work_mbid] + work_rec_ids,
+                    )
+                if work_title_norm and len(work_title_norm) >= 3:
+                    cand_local = conn.execute(
+                        "SELECT id, title FROM tracks WHERE mb_work_id IS NULL AND (title_norm = ? OR title_norm LIKE ?) LIMIT 80",
+                        (work_title_norm, f"{work_title_norm} %"),
+                    ).fetchall()
+                    for cl in cand_local:
+                        if normalize_text(clean_track_title(cl["title"])) == work_title_norm:
+                            conn.execute("UPDATE tracks SET mb_work_id=? WHERE id=?", (work_mbid, cl["id"]))
 
             for rel in (rec or {}).get("relations") or []:
                 if rel.get("artist"):

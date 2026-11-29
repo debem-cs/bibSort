@@ -207,3 +207,15 @@ class MusicBrainzClient:
         if data and data.get("_not_found"):
             return None
         return data
+
+    async def search_work(self, title: str) -> list[dict[str, Any]]:
+        t = title.replace('"', "").strip()
+        if not t:
+            return []
+        data = await self._request(
+            "/work",
+            params={"query": f'work:"{t}"', "limit": 5},
+            cache_entity="search_work",
+            cache_key=t.lower(),
+        )
+        return (data or {}).get("works") or []

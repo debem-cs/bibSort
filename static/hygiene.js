@@ -582,7 +582,11 @@ async function renderHygieneUnavailable(body) {
                 ${t.restriction_reason ? `<div style="font-size:11px; color:#ff8a95;">Motivo: ${esc(t.restriction_reason)}</div>` : ''}
               </div>
             </div>
-            <button class="btn btn-danger btn-sm" onclick="hygieneRemoveTracks([${t.id}])">Remover das curtidas</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" onclick="findTrackReplacements(${t.id})">Buscar substituto tocável</button>
+              <button class="btn btn-danger btn-sm" onclick="hygieneRemoveTracks([${t.id}])">Remover das curtidas</button>
+            </div>
+            <div class="inline-panel hidden" id="rep-track-panel-${t.id}"></div>
           </div>`
             )
             .join('')
@@ -596,32 +600,79 @@ async function findAlbumReplacements(albumId) {
   if (!panel) return;
   panel.classList.remove('hidden');
   panel.innerHTML = `<div class="section-sub">Buscando edições tocáveis no Spotify...</div>`;
-  const res = await api(`/api/hygiene/albums/${albumId}/replacements`);
-  const items = res.items || [];
-  if (!items.length) {
-    panel.innerHTML = `<div class="section-sub">Nenhuma edição tocável alternativa encontrada no Spotify.</div>`;
-    return;
-  }
-  panel.innerHTML = `
-    <div style="font-size:12px; font-weight:700; margin-bottom:8px; color:var(--accent);">Edições tocáveis encontradas no Spotify:</div>
-    <div class="dup-compare">
-      ${items
-        .map(
-          (c) => `
-        <div class="dup-item">
-          ${c.cover_url ? `<img class="dup-cover" src="${esc(c.cover_url)}" alt="" />` : `<div class="dup-cover"></div>`}
-          <div style="flex:1;">
-            <strong>${esc(c.title)}</strong>
-            <div style="font-size:12px; color:var(--text-secondary); margin:3px 0;">
-              ${esc(c.artist_names)} • ${(c.release_date || '').slice(0, 4)} • <strong>${c.playable_tracks}/${c.total_tracks} tocáveis</strong>
+  try {
+    const res = await api(`/api/hygiene/albums/${albumId}/replacements`);
+    const items = res.items || [];
+    if (!items.length) {
+      panel.innerHTML = `<div class="section-sub">Nenhuma edição tocável alternativa encontrada no Spotify.</div>`;
+      return;
+    }
+    panel.innerHTML = `
+      <div style="font-size:12px; font-weight:700; margin-bottom:8px; color:var(--accent);">Edições tocáveis encontradas no Spotify (${items.length}):</div>
+      <div class="dup-compare">
+        ${items
+          .map(
+            (c) => `
+          <div class="dup-item">
+            ${c.cover_url ? `<img class="dup-cover" src="${esc(c.cover_url)}" alt="" />` : `<div class="dup-cover"></div>`}
+            <div style="flex:1; min-width:0;">
+              <strong>${esc(c.title)}</strong>
+              <div style="font-size:12px; color:var(--text-secondary); margin:3px 0;">
+                ${esc(c.artist_names)} • ${(c.release_date || '').slice(0, 4)} • <strong>${c.playable_tracks}/${c.total_tracks} tocáveis</strong>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn btn-primary btn-xs" onclick="hygieneReplaceAlbum(${albumId}, '${escJs(c.spotify_id)}')">Substituir em 1 clique</button>
+                ${c.spotify_url ? `<a class="btn btn-ghost btn-xs" href="${esc(c.spotify_url)}" target="_blank">Abrir ↗</a>` : ''}
+              </div>
             </div>
-            <button class="btn btn-primary btn-xs" onclick="hygieneReplaceAlbum(${albumId}, '${escJs(c.spotify_id)}')">Substituir em 1 clique</button>
-          </div>
-        </div>`
-        )
-        .join('')}
-    </div>
-  `;
+          </div>`
+          )
+          .join('')}
+      </div>
+    `;
+  } catch (err) {
+    panel.innerHTML = `<div class="section-sub" style="color:#ff8a95;">Erro ao buscar substitutos: ${esc(err.message)}</div>`;
+  }
+}
+
+async function findTrackReplacements(trackId) {
+  const panel = document.getElementById(`rep-track-panel-${trackId}`);
+  if (!panel) return;
+  panel.classList.remove('hidden');
+  panel.innerHTML = `<div class="section-sub">Buscando versões tocáveis no Spotify...</div>`;
+  try {
+    const res = await api(`/api/hygiene/tracks/${trackId}/replacements`);
+    const items = res.items || [];
+    if (!items.length) {
+      panel.innerHTML = `<div class="section-sub">Nenhuma faixa tocável alternativa encontrada no Spotify.</div>`;
+      return;
+    }
+    panel.innerHTML = `
+      <div style="font-size:12px; font-weight:700; margin-bottom:8px; color:var(--accent);">Versões tocáveis encontradas no Spotify (${items.length}):</div>
+      <div class="dup-compare">
+        ${items
+          .map(
+            (c) => `
+          <div class="dup-item">
+            ${c.cover_url ? `<img class="dup-cover" src="${esc(c.cover_url)}" alt="" />` : `<div class="dup-cover"></div>`}
+            <div style="flex:1; min-width:0;">
+              <strong>${esc(c.title)}</strong> ${c.same_isrc ? '<span class="tag-pill tag-genre" style="margin-left:4px;">Mesmo ISRC</span>' : ''}
+              <div style="font-size:12px; color:var(--text-secondary); margin:3px 0;">
+                ${esc(c.artist_names)} • ${esc(c.album_title)} ${(c.release_date || '').slice(0, 4) ? `(${(c.release_date || '').slice(0, 4)})` : ''} • ${fmtMs(c.duration_ms)}
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn btn-primary btn-xs" onclick="hygieneReplaceTrack(${trackId}, '${escJs(c.spotify_id)}')">Substituir em 1 clique</button>
+                ${c.spotify_url ? `<a class="btn btn-ghost btn-xs" href="${esc(c.spotify_url)}" target="_blank">Abrir ↗</a>` : ''}
+              </div>
+            </div>
+          </div>`
+          )
+          .join('')}
+      </div>
+    `;
+  } catch (err) {
+    panel.innerHTML = `<div class="section-sub" style="color:#ff8a95;">Erro ao buscar substitutos: ${esc(err.message)}</div>`;
+  }
 }
 
 // ------------------------------------------------------------------
@@ -788,6 +839,15 @@ function hygieneReplaceAlbum(oldAlbumId, newSpotifyAlbumId) {
     '/api/hygiene/actions/replace-album',
     { old_album_id: oldAlbumId, new_spotify_album_id: newSpotifyAlbumId },
     'Álbum substituído por versão tocável!',
+    true
+  );
+}
+
+function hygieneReplaceTrack(oldTrackId, newSpotifyTrackId) {
+  return _runHygieneAction(
+    '/api/hygiene/actions/replace-track',
+    { old_track_id: oldTrackId, new_spotify_track_id: newSpotifyTrackId },
+    'Faixa substituída por versão tocável!',
     true
   );
 }

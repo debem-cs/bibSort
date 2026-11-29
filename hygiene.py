@@ -656,38 +656,101 @@ class HygieneEngine:
             if not al:
                 return []
             ar = conn.execute(
-                "SELECT ar.name FROM album_artists aa JOIN artists ar ON ar.id=aa.artist_id WHERE aa.album_id=? ORDER BY aa.position LIMIT 1",
+                "SELECT ar.name, ar.spotify_id FROM album_artists aa JOIN artists ar ON ar.id=aa.artist_id WHERE aa.album_id=? ORDER BY aa.position LIMIT 1",
                 (album_id,),
             ).fetchone()
         artist_name = ar["name"] if ar else ""
+        artist_spotify_id = ar["spotify_id"] if ar else None
         cleaned = clean_album_title(al["title"])
-        q = f'album:"{cleaned}" artist:"{artist_name}"' if artist_name else cleaned
-        res = await self.spotify.search(q, types="album", limit=6)
+        target_norm = normalize_text(cleaned) or normalize_text(al["title"])
+        artist_norm = normalize_text(artist_name)
+
+        candidate_ids: list[str] = []
+        seen_ids: set[str] = {al["spotify_id"]}
+
+        def _collect(items: list[dict[str, Any]]) -> None:
+            for item in items:
+                sid = item.get("id")
+                if not sid or sid in seen_ids:
+                    continue
+                seen_ids.add(sid)
+                candidate_ids.append(sid)
+
+        # 1) Strict field search
+        if artist_name:
+            res1 = await self.spotify.search(f'album:"{cleaned}" artist:"{artist_name}"', types="album", limit=8)
+            _collect((res1.get("albums") or {}).get("items") or [])
+
+        # 2) Broader natural search (handles punctuation/edition/remaster differences)
+        if len(candidate_ids) < 4:
+            q_broad = f"{cleaned} {artist_name}".strip() if artist_name else cleaned
+            res2 = await self.spotify.search(q_broad, types="album", limit=10)
+            _collect((res2.get("albums") or {}).get("items") or [])
+
+        # 3) Artist's own Spotify discography fallback (catches re-uploads & label changes)
+        if artist_spotify_id and len(candidate_ids) < 6:
+            try:
+                discog = await self.spotify.get_artist_albums(artist_spotify_id, max_pages=3)
+                matched_discog = []
+                for item in discog:
+                    inorm = normalize_text(clean_album_title(item.get("name") or ""))
+                    if inorm and target_norm and (inorm == target_norm or target_norm in inorm or inorm in target_norm):
+                        matched_discog.append(item)
+                _collect(matched_discog)
+            except Exception:
+                pass
+
+        def _word_overlap(a_norm: str, b_norm: str) -> float:
+            wa = {w for w in a_norm.split() if len(w) >= 2}
+            wb = {w for w in b_norm.split() if len(w) >= 2}
+            if not wa or not wb:
+                return 0.0
+            return len(wa & wb) / max(1, min(len(wa), len(wb)))
+
         candidates = []
-        for item in (res.get("albums") or {}).get("items") or []:
-            if item.get("id") == al["spotify_id"]:
-                continue
-            full = await self.spotify.get_album(item["id"], bypass_cache=True)
+        for sid in candidate_ids[:10]:
+            full = await self.spotify.get_album(sid, bypass_cache=True)
             if not full:
                 continue
             tracks = (full.get("tracks") or {}).get("items") or []
             playable = sum(1 for t in tracks if t.get("is_playable", True))
             if playable == 0:
                 continue
+            cand_artists = [a.get("name", "") for a in (full.get("artists") or [])]
+            cand_title_norm = normalize_text(clean_album_title(full.get("name") or ""))
+            same_artist = (
+                not artist_norm
+                or any(
+                    artist_norm == normalize_text(a)
+                    or artist_norm in normalize_text(a)
+                    or normalize_text(a) in artist_norm
+                    for a in cand_artists
+                    if normalize_text(a)
+                )
+            )
+            title_exact = bool(target_norm and cand_title_norm == target_norm)
+            title_close = bool(target_norm and (target_norm in cand_title_norm or cand_title_norm in target_norm))
+            overlap = _word_overlap(target_norm, cand_title_norm)
+            if not same_artist or not (title_exact or title_close or overlap >= 0.6):
+                continue
+            score = (4 if title_exact else 2 if title_close else 1) + overlap
             imgs = full.get("images") or []
             candidates.append(
                 {
                     "spotify_id": full["id"],
                     "title": full.get("name"),
-                    "artist_names": ", ".join(a.get("name", "") for a in (full.get("artists") or [])),
+                    "artist_names": ", ".join(cand_artists),
                     "release_date": full.get("release_date"),
                     "total_tracks": full.get("total_tracks") or len(tracks),
                     "playable_tracks": playable,
                     "cover_url": imgs[0]["url"] if imgs else None,
                     "spotify_url": (full.get("external_urls") or {}).get("spotify"),
+                    "_score": score,
                 }
             )
-        candidates.sort(key=lambda c: -c["playable_tracks"])
+        candidates.sort(key=lambda c: (-c["_score"], -c["playable_tracks"]))
+        for c in candidates:
+            c.pop("_score", None)
         return candidates
 
     async def replace_album(self, old_album_id: int, new_spotify_album_id: str) -> dict[str, Any]:
@@ -695,6 +758,114 @@ class HygieneEngine:
         if not save_res["ok"]:
             return save_res
         rem_res = await self.remove_albums([old_album_id])
+        if not rem_res["ok"]:
+            return rem_res
+        return {"ok": True}
+
+    async def find_playable_track_replacement(self, track_id: int) -> list[dict[str, Any]]:
+        with self.db.session() as conn:
+            tr = conn.execute(
+                "SELECT id, spotify_id, title, isrc, duration_ms FROM tracks WHERE id=?",
+                (track_id,),
+            ).fetchone()
+            if not tr:
+                return []
+            ar = conn.execute(
+                "SELECT ar.name FROM track_artists ta JOIN artists ar ON ar.id=ta.artist_id WHERE ta.track_id=? ORDER BY ta.position LIMIT 1",
+                (track_id,),
+            ).fetchone()
+        artist_name = ar["name"] if ar else ""
+        cleaned = re.sub(r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\b[^\)\]]*[\)\]]", "", tr["title"] or "", flags=re.IGNORECASE)
+        cleaned = clean_album_title(cleaned).strip() or (tr["title"] or "")
+        target_norm = normalize_text(cleaned) or normalize_text(tr["title"])
+        artist_norm = normalize_text(artist_name)
+
+        def _word_overlap(a_norm: str, b_norm: str) -> float:
+            wa = {w for w in a_norm.split() if len(w) >= 2}
+            wb = {w for w in b_norm.split() if len(w) >= 2}
+            if not wa or not wb:
+                return 0.0
+            return len(wa & wb) / max(1, min(len(wa), len(wb)))
+
+        candidate_ids: list[str] = []
+        seen_ids: set[str] = {tr["spotify_id"]}
+
+        def _collect(items: list[dict[str, Any]]) -> None:
+            for item in items:
+                sid = item.get("id")
+                if not sid or sid in seen_ids:
+                    continue
+                seen_ids.add(sid)
+                candidate_ids.append(sid)
+
+        # 1) Exact ISRC search (best match for re-released identical recording)
+        if tr["isrc"]:
+            res_isrc = await self.spotify.search(f"isrc:{tr['isrc']}", types="track", limit=6)
+            _collect((res_isrc.get("tracks") or {}).get("items") or [])
+
+        # 2) Strict track + artist search
+        if len(candidate_ids) < 5 and artist_name:
+            res1 = await self.spotify.search(f'track:"{cleaned}" artist:"{artist_name}"', types="track", limit=8)
+            _collect((res1.get("tracks") or {}).get("items") or [])
+
+        # 3) Broader natural search
+        if len(candidate_ids) < 5:
+            q_broad = f"{cleaned} {artist_name}".strip() if artist_name else cleaned
+            res2 = await self.spotify.search(q_broad, types="track", limit=10)
+            _collect((res2.get("tracks") or {}).get("items") or [])
+
+        candidates = []
+        for sid in candidate_ids[:10]:
+            full = await self.spotify.get_track(sid, bypass_cache=True)
+            if not full or not full.get("is_playable", True):
+                continue
+            cand_artists = [a.get("name", "") for a in (full.get("artists") or [])]
+            cand_clean = re.sub(r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\b[^\)\]]*[\)\]]", "", full.get("name") or "", flags=re.IGNORECASE)
+            cand_title_norm = normalize_text(clean_album_title(cand_clean))
+            cand_isrc = (full.get("external_ids") or {}).get("isrc")
+            same_isrc = bool(tr["isrc"] and cand_isrc and cand_isrc == tr["isrc"])
+            same_artist = (
+                not artist_norm
+                or any(
+                    artist_norm == normalize_text(a)
+                    or artist_norm in normalize_text(a)
+                    or normalize_text(a) in artist_norm
+                    for a in cand_artists
+                    if normalize_text(a)
+                )
+            )
+            title_exact = bool(target_norm and cand_title_norm == target_norm)
+            title_close = bool(target_norm and (target_norm in cand_title_norm or cand_title_norm in target_norm))
+            overlap = _word_overlap(target_norm, cand_title_norm)
+            if not same_isrc and not (same_artist and (title_exact or title_close or overlap >= 0.65)):
+                continue
+            score = (6 if same_isrc else 0) + (3 if title_exact else 2 if title_close else 1) + overlap
+            alb = full.get("album") or {}
+            imgs = alb.get("images") or []
+            candidates.append(
+                {
+                    "spotify_id": full["id"],
+                    "title": full.get("name"),
+                    "artist_names": ", ".join(cand_artists),
+                    "album_title": alb.get("name") or "",
+                    "release_date": alb.get("release_date") or "",
+                    "duration_ms": full.get("duration_ms") or 0,
+                    "cover_url": imgs[0]["url"] if imgs else None,
+                    "spotify_url": (full.get("external_urls") or {}).get("spotify"),
+                    "same_isrc": same_isrc,
+                    "_score": score,
+                }
+            )
+        candidates.sort(key=lambda c: -c["_score"])
+        for c in candidates:
+            c.pop("_score", None)
+        return candidates
+
+    async def replace_saved_track(self, old_track_id: int, new_spotify_track_id: str) -> dict[str, Any]:
+        save_res = await self.save_tracks([new_spotify_track_id])
+        if not save_res["ok"]:
+            return save_res
+        rem_res = await self.remove_tracks([old_track_id])
         if not rem_res["ok"]:
             return rem_res
         return {"ok": True}

@@ -495,19 +495,26 @@ a:hover { text-decoration: underline; }
 .credit-item {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 10px;
   padding: 6px 8px;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.03);
   cursor: pointer;
+  min-width: 0;
+}
+.credit-item > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .credit-item:hover { background: var(--bg-card-hover); }
-.credit-role { color: var(--text-secondary); font-size: 12px; text-align: right; }
+.credit-role { color: var(--text-secondary); font-size: 12px; text-align: right; flex-shrink: 0; max-width: 48%; overflow: hidden; text-overflow: ellipsis; }
 
 /* List rows (Labels / People) */
 .list-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 10px;
 }
 .list-card {
@@ -520,8 +527,34 @@ a:hover { text-decoration: underline; }
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  overflow: hidden;
 }
 .list-card:hover { background: var(--bg-card-hover); }
+.list-card-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.list-card-title {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.list-card-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.list-card .tag-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 
 .empty-state, .loading-state {
   text-align: center;
@@ -815,15 +848,52 @@ a:hover { text-decoration: underline; }
 .inline-input { min-width: 180px; }
 
 /* Insights: Map, Timeline & Graph */
+.map-stage {
+  position: relative;
+  width: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+}
 .insights-svg {
   width: 100%;
   height: auto;
   display: block;
   border: 1px solid var(--border);
   border-radius: 8px;
+  background: #0f1211;
 }
-.map-node circle { transition: fill 0.15s, r 0.15s; }
-.map-node:hover circle { fill: rgba(29, 185, 84, 0.55); }
+.map-land {
+  fill: #1c201e;
+  stroke: #2e3531;
+  stroke-width: 0.7;
+  stroke-linejoin: round;
+}
+.map-node circle { transition: fill 0.15s, stroke-width 0.15s; }
+.map-node:hover circle { fill: rgba(29, 185, 84, 0.58); stroke: #6ee79a; }
+.map-tooltip {
+  position: absolute;
+  pointer-events: none;
+  z-index: 15;
+  background: rgba(18, 18, 18, 0.96);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 11px;
+  font-size: 12px;
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  white-space: nowrap;
+  transform: translate(-50%, calc(-100% - 12px));
+}
+.map-tooltip strong { display: block; font-size: 13px; margin-bottom: 2px; }
+.map-tooltip span { color: var(--text-secondary); font-size: 11px; }
+.map-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
 
 .timeline-bars {
   display: flex;

@@ -42,6 +42,14 @@ async def api_error_middleware(request: web.Request, handler: Any) -> web.Stream
         raise
 
 
+DB_KEY: web.AppKey[Database] = web.AppKey("db", Database)
+SPOTIFY_KEY: web.AppKey[SpotifyClient] = web.AppKey("spotify", SpotifyClient)
+MB_KEY: web.AppKey[MusicBrainzClient] = web.AppKey("mb", MusicBrainzClient)
+DISCOGS_KEY: web.AppKey[DiscogsClient] = web.AppKey("discogs", DiscogsClient)
+ENGINE_KEY: web.AppKey[SyncEngine] = web.AppKey("engine", SyncEngine)
+HYGIENE_KEY: web.AppKey[HygieneEngine] = web.AppKey("hygiene", HygieneEngine)
+
+
 def create_app(db_path=DB_PATH) -> web.Application:
     creds = Credentials()
     db = Database(db_path)
@@ -52,12 +60,12 @@ def create_app(db_path=DB_PATH) -> web.Application:
     hygiene = HygieneEngine(db, spotify)
 
     app = web.Application(middlewares=[api_error_middleware])
-    app["db"] = db
-    app["spotify"] = spotify
-    app["mb"] = mb
-    app["discogs"] = discogs
-    app["engine"] = engine
-    app["hygiene"] = hygiene
+    app[DB_KEY] = db
+    app[SPOTIFY_KEY] = spotify
+    app[MB_KEY] = mb
+    app[DISCOGS_KEY] = discogs
+    app[ENGINE_KEY] = engine
+    app[HYGIENE_KEY] = hygiene
 
     async def on_cleanup(app_inst: web.Application) -> None:
         engine.stop_sync()
@@ -249,10 +257,24 @@ def create_app(db_path=DB_PATH) -> web.Application:
     # Labels & People (Credits)
     # ------------------------------------------------------------------
     async def handle_labels(request: web.Request) -> web.Response:
-        q = request.query.get("q", "")
-        limit = int(request.query.get("limit", 100))
-        offset = int(request.query.get("offset", 0))
-        return web.json_response(db.list_labels(q=q, limit=limit, offset=offset))
+        qp = request.query
+        return web.json_response(
+            await asyncio.to_thread(
+                db.list_labels,
+                q=qp.get("q", ""),
+                genres=_split_csv(qp.get("genres")),
+                styles=_split_csv(qp.get("styles")),
+                mb_tags=_split_csv(qp.get("mb_tags")),
+                tag_mode=qp.get("tag_mode", "OR"),
+                countries=_split_csv(qp.get("countries")),
+                year_min=qp.get("year_min"),
+                year_max=qp.get("year_max"),
+                min_albums=qp.get("min_albums"),
+                sort=qp.get("sort", "albums_desc"),
+                limit=int(qp.get("limit", 120)),
+                offset=int(qp.get("offset", 0)),
+            )
+        )
 
     async def handle_label_detail(request: web.Request) -> web.Response:
         lid = int(request.match_info["id"])
@@ -499,6 +521,11 @@ def create_app(db_path=DB_PATH) -> web.Application:
         items = await hygiene.find_playable_replacement(album_id)
         return web.json_response({"items": items})
 
+    async def handle_hygiene_track_replacements(request: web.Request) -> web.Response:
+        track_id = int(request.match_info["id"])
+        items = await hygiene.find_playable_track_replacement(track_id)
+        return web.json_response({"items": items})
+
     async def handle_hygiene_follow(request: web.Request) -> web.Response:
         body = await request.json()
         res = await hygiene.follow_artists([int(x) for x in body.get("artist_ids", [])])
@@ -532,6 +559,11 @@ def create_app(db_path=DB_PATH) -> web.Application:
     async def handle_hygiene_replace_album(request: web.Request) -> web.Response:
         body = await request.json()
         res = await hygiene.replace_album(int(body["old_album_id"]), str(body["new_spotify_album_id"]))
+        return web.json_response(res, status=200 if res["ok"] else 400)
+
+    async def handle_hygiene_replace_track(request: web.Request) -> web.Response:
+        body = await request.json()
+        res = await hygiene.replace_saved_track(int(body["old_track_id"]), str(body["new_spotify_track_id"]))
         return web.json_response(res, status=200 if res["ok"] else 400)
 
     async def handle_hygiene_ignore(request: web.Request) -> web.Response:
@@ -718,8 +750,18 @@ def create_app(db_path=DB_PATH) -> web.Application:
 
     async def handle_insights_network(request: web.Request) -> web.Response:
         artist_id = int(request.match_info["id"])
-        limit = int(request.query.get("limit", 16))
-        return web.json_response(await asyncio.to_thread(db.get_artist_network, artist_id, limit=limit))
+        limit = int(request.query.get("limit", 18))
+        include_labels = request.query.get("include_labels") == "1"
+        kinds = _split_csv(request.query.get("kinds")) or None
+        return web.json_response(
+            await asyncio.to_thread(
+                db.get_artist_network,
+                artist_id,
+                limit=limit,
+                include_labels=include_labels,
+                kinds=kinds,
+            )
+        )
 
     async def handle_insights_path(request: web.Request) -> web.Response:
         src = int(request.query.get("from", 0))
@@ -801,6 +843,7 @@ def create_app(db_path=DB_PATH) -> web.Application:
     app.router.add_get("/api/hygiene/not-followed", handle_hygiene_not_followed)
     app.router.add_get("/api/hygiene/followed-without-saved", handle_hygiene_followed_no_saved)
     app.router.add_get("/api/hygiene/albums/{id:\\d+}/replacements", handle_hygiene_replacements)
+    app.router.add_get("/api/hygiene/tracks/{id:\\d+}/replacements", handle_hygiene_track_replacements)
     app.router.add_post("/api/hygiene/actions/follow-artists", handle_hygiene_follow)
     app.router.add_post("/api/hygiene/actions/unfollow-artists", handle_hygiene_unfollow)
     app.router.add_post("/api/hygiene/actions/save-albums", handle_hygiene_save_albums)
@@ -808,6 +851,7 @@ def create_app(db_path=DB_PATH) -> web.Application:
     app.router.add_post("/api/hygiene/actions/save-tracks", handle_hygiene_save_tracks)
     app.router.add_post("/api/hygiene/actions/remove-tracks", handle_hygiene_remove_tracks)
     app.router.add_post("/api/hygiene/actions/replace-album", handle_hygiene_replace_album)
+    app.router.add_post("/api/hygiene/actions/replace-track", handle_hygiene_replace_track)
     app.router.add_post("/api/hygiene/actions/ignore", handle_hygiene_ignore)
     app.router.add_get("/api/hygiene/playlist-issues", handle_hygiene_playlist_issues)
     app.router.add_get("/api/playlists", handle_playlists)

@@ -286,17 +286,19 @@ class SpotifyClient:
             pages += 1
         return albums
 
-    async def get_track(self, spotify_track_id: str) -> dict[str, Any] | None:
-        cached = self.db.get_raw_cache("spotify", "track", spotify_track_id, max_age_sec=86400 * 30)
-        if cached:
-            return cached
+    async def get_track(self, spotify_track_id: str, bypass_cache: bool = False) -> dict[str, Any] | None:
+        if not bypass_cache:
+            cached = self.db.get_raw_cache("spotify", "track", spotify_track_id, max_age_sec=86400 * 30)
+            if cached:
+                return cached
         data = await self._get(f"/tracks/{spotify_track_id}", params={"market": "from_token"})
         if data:
             self.db.set_raw_cache("spotify", "track", spotify_track_id, data)
         return data
 
     async def search(self, query: str, types: str = "artist,album,track", limit: int = 10) -> dict[str, Any]:
-        params = {"q": query, "type": types, "limit": min(limit, 20), "market": "from_token"}
+        # Note: Spotify 2026 API rejects market=from_token on /search (403) and caps limit at 10 (400 if >10).
+        params = {"q": query, "type": types, "limit": max(1, min(int(limit or 10), 10))}
         data = await self._get("/search", params=params)
         return data or {}
 

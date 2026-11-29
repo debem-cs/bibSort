@@ -13,7 +13,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from aiohttp.test_utils import AioHTTPTestCase
 
-from app import create_app
+from app import DB_KEY, create_app
 from clients.spotify import SpotifyClient
 from config import Credentials
 from db import Database, normalize_text
@@ -261,13 +261,73 @@ class TestCoreLogicAndHygiene(unittest.TestCase):
         self.assertEqual(ar["mbid"], mbid)
         self.assertEqual(ar["discogs_id"], 12345)
 
+    def test_detail_deduplication_and_playlist_facets(self) -> None:
+        # Insert duplicate multi-source label rows, duplicate credits, and duplicate artist relations
+        with self.db.session() as conn:
+            lid = self.db.upsert_label(conn, "Inside Out Music", discogs_id=31693)
+            conn.execute(
+                "INSERT OR IGNORE INTO album_labels (album_id, label_id, catno, source) VALUES (?, ?, ?, ?)",
+                (self.ids["alb1"], lid, "IOM001", "discogs"),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO album_labels (album_id, label_id, catno, source) VALUES (?, ?, ?, ?)",
+                (self.ids["alb1"], lid, "IOM002", "discogs"),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO album_labels (album_id, label_id, catno, source) VALUES (?, ?, ?, ?)",
+                (self.ids["alb1"], lid, "[none]", "musicbrainz"),
+            )
+            pid = self.db.upsert_person(conn, "Steven Wilson")
+            conn.execute(
+                "INSERT OR IGNORE INTO credits (entity_type, entity_id, person_id, role, role_category, detail, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("album", str(self.ids["alb1"]), pid, "Producer", "Production", "", "discogs"),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO credits (entity_type, entity_id, person_id, role, role_category, detail, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("album", str(self.ids["alb1"]), pid, "producer", "Production", "", "musicbrainz"),
+            )
+            conn.execute(
+                "INSERT INTO artist_relations (source_artist_id, target_artist_id, target_name, relation_type, active, source) VALUES (?, ?, ?, ?, ?, ?)",
+                (self.ids["art1"], self.ids["art2"], "Artista B", "member", 1, "discogs"),
+            )
+            conn.execute(
+                "INSERT INTO artist_relations (source_artist_id, target_artist_id, target_name, relation_type, active, source) VALUES (?, ?, ?, ?, ?, ?)",
+                (self.ids["art1"], None, "Artista B", "member", 0, "musicbrainz"),
+            )
+            conn.commit()
+
+        lab = self.db.get_label_detail(lid)
+        self.assertEqual(len(lab["albums"]), 1)
+
+        alb = self.db.get_album_detail(self.ids["alb1"])
+        lab_matches = [l for l in alb["labels"] if l["id"] == lid]
+        self.assertEqual(len(lab_matches), 1)
+        self.assertIn("IOM001", lab_matches[0]["catno"])
+        self.assertNotIn("[none]", lab_matches[0]["catno"])
+        wilson_credits = [c for c in alb["credits"] if c["name"] == "Steven Wilson"]
+        self.assertEqual(len(wilson_credits), 1)
+
+        ar = self.db.get_artist_detail(self.ids["art1"])
+        rel_b = [r for r in ar["relations"] if r["target_name"] == "Artista B" and r["relation_type"] == "member"]
+        self.assertEqual(len(rel_b), 1)
+        self.assertEqual(rel_b[0]["target_artist_id"], self.ids["art2"])
+
+        # Playlist detail returns full facets & rich per-track filter metadata
+        pl = self.db.get_playlist_detail(self.ids["pl1"])
+        self.assertIn("facets", pl)
+        for key in ("genres", "styles", "mb_tags", "countries", "labels", "decades"):
+            self.assertIn(key, pl["facets"])
+        tr0 = pl["tracks"][0]
+        for key in ("genres", "styles", "mb_tags", "countries", "areas", "artist_types", "active_statuses", "label_ids", "secondary_types"):
+            self.assertIn(key, tr0)
+
 
 class TestApiEndpoints(AioHTTPTestCase):
     async def get_application(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self._tmp.name) / "api_test.db"
         app = create_app(db_path=self.db_path)
-        _seed_sample_data(app["db"])
+        _seed_sample_data(app[DB_KEY])
         return app
 
     async def tearDownAsync(self) -> None:
