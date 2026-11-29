@@ -11,23 +11,35 @@ from typing import Any
 from clients.discogs import DiscogsClient
 from clients.musicbrainz import MusicBrainzClient
 from clients.spotify import SpotifyClient
-from db import Database, extract_year, normalize_text
+from db import Database, extract_year, normalize_country_code, normalize_text
 
 EDITION_SUFFIX_RE = re.compile(
-    r"\s*[\(\[\-]\s*(?:"
-    r"\d{4}\s+remaster(?:ed)?|remaster(?:ed)?(?:\s+\d{4})?|"
-    r"deluxe(?:\s+edition|\s+version)?|super\s+deluxe(?:\s+edition)?|"
-    r"expanded(?:\s+edition)?|special\s+edition|collector'?s\s+edition|"
-    r"anniversary(?:\s+edition)?|bonus\s+track(?:s)?(?:\s+version)?|"
-    r"explicit|clean|mono|stereo|original\s+motion\s+picture\s+soundtrack"
-    r")[^\)\]]*[\)\]]?\s*$",
+    r"\s*(?:"
+    r"[\(\[]\s*(?:"
+    r"(?:19|20)\d{2}|"
+    r"(?:feat\.?|ft\.?)\s+[^\)\]]+|"
+    r"[^\)\]]*(?:"
+    r"remaster(?:ed)?|deluxe|expanded|special\s+edition|collector'?s\s+edition|"
+    r"anniversary|bonus|reissue|reloaded|rediscovered|supreme\s+edition|"
+    r"indelible\s+edition|explicit|clean|mono|stereo|"
+    r"ao\s+vivo|live(?:\s+at|\s+in|\s+from)?|"
+    r"original\s+motion\s+picture\s+soundtrack|edition|version"
+    r")[^\)\]]*"
+    r")\s*[\)\]]|"
+    r"\s*[\-–—]\s*(?:"
+    r"(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|"
+    r"(?:super\s+)?deluxe(?:\s+edition|\s+version)?|"
+    r"(?:the\s+)?(?:[\w']+\s+){0,3}(?:edition|version|remaster(?:ed)?)|"
+    r"reloaded|reissue|bonus\s+track(?:s)?|ao\s+vivo"
+    r")\s*"
+    r")$",
     re.IGNORECASE,
 )
 
 
 def clean_album_title(title: str) -> str:
     t = title.strip()
-    for _ in range(3):
+    for _ in range(4):
         cleaned = EDITION_SUFFIX_RE.sub("", t).strip(" -–—")
         if cleaned == t or not cleaned:
             break
@@ -350,49 +362,55 @@ class SyncEngine:
     async def _run_mb_enrichment_loop(self) -> None:
         with self.db.session() as conn:
             albums = [
-                (int(r["id"]), r["title"])
+                ("album", int(r["id"]), r["title"])
                 for r in conn.execute(
                     "SELECT id, title FROM albums WHERE in_library=1 AND enriched_mb=0 ORDER BY added_at DESC"
                 ).fetchall()
             ]
-            artists = [
-                (int(r["id"]), r["name"])
+            artists_with_id = [
+                ("artist", int(r["id"]), r["name"])
                 for r in conn.execute(
-                    "SELECT id, name FROM artists WHERE (in_library=1 OR followed=1) AND enriched_mb=0 ORDER BY followed DESC, id ASC"
+                    "SELECT id, name FROM artists WHERE (in_library=1 OR followed=1) AND enriched_mb=0 AND mbid IS NOT NULL ORDER BY followed DESC, id ASC"
                 ).fetchall()
             ]
-        total = len(albums) + len(artists)
+            artists_without_id = [
+                ("artist", int(r["id"]), r["name"])
+                for r in conn.execute(
+                    "SELECT id, name FROM artists WHERE (in_library=1 OR followed=1) AND enriched_mb=0 AND mbid IS NULL ORDER BY followed DESC, id ASC"
+                ).fetchall()
+            ]
+
+        # Prioritize artists that already have an MBID (1 fast lookup each), then interleave remaining artists & albums
+        queue: list[tuple[str, int, str]] = list(artists_with_id)
+        max_len = max(len(albums), len(artists_without_id))
+        for i in range(max_len):
+            if i < len(artists_without_id):
+                queue.append(artists_without_id[i])
+            if i < len(albums):
+                queue.append(albums[i])
+
+        total = len(queue)
         done = 0
-        self._log("MB", f"Fila MusicBrainz: {len(albums)} álbuns e {len(artists)} artistas pendentes.")
+        self._log(
+            "MB",
+            f"Fila MusicBrainz: {len(artists_with_id)} artistas com MBID prioritários, {len(artists_without_id)} artistas e {len(albums)} álbuns intercalados.",
+        )
         self._emit(mb_done=0, mb_total=total, mb_current="")
 
-        for aid, title in albums:
+        for kind, eid, label in queue:
             if self._stop_event.is_set():
                 return
-            self._emit(mb_current=f"Álbum: {title}")
+            prefix = "Álbum" if kind == "album" else "Artista"
+            self._emit(mb_current=f"{prefix}: {label}")
             try:
-                await self.enrich_album_mb(aid)
-                self._log("MB", f"Álbum: {title}")
+                if kind == "album":
+                    await self.enrich_album_mb(eid)
+                else:
+                    await self.enrich_artist_mb(eid)
+                self._log("MB", f"{prefix}: {label}")
             except Exception as exc:
                 self.status["mb_errors"] = int(self.status.get("mb_errors") or 0) + 1
-                self._log("MB", f"Erro álbum {title}: {exc}", level="error")
-            done += 1
-            self._emit(
-                mb_done=done,
-                mb_total=total,
-                message=f"Enriquecendo... MB {done}/{total} | DG {self.status['dg_done']}/{self.status['dg_total']}",
-            )
-
-        for arid, name in artists:
-            if self._stop_event.is_set():
-                return
-            self._emit(mb_current=f"Artista: {name}")
-            try:
-                await self.enrich_artist_mb(arid)
-                self._log("MB", f"Artista: {name}")
-            except Exception as exc:
-                self.status["mb_errors"] = int(self.status.get("mb_errors") or 0) + 1
-                self._log("MB", f"Erro artista {name}: {exc}", level="error")
+                self._log("MB", f"Erro {prefix.lower()} {label}: {exc}", level="error")
             done += 1
             self._emit(
                 mb_done=done,
@@ -403,49 +421,45 @@ class SyncEngine:
     async def _run_dg_enrichment_loop(self) -> None:
         with self.db.session() as conn:
             albums = [
-                (int(r["id"]), r["title"])
+                ("album", int(r["id"]), r["title"])
                 for r in conn.execute(
                     "SELECT id, title FROM albums WHERE in_library=1 AND enriched_dg=0 ORDER BY added_at DESC"
                 ).fetchall()
             ]
             artists = [
-                (int(r["id"]), r["name"])
+                ("artist", int(r["id"]), r["name"])
                 for r in conn.execute(
-                    "SELECT id, name FROM artists WHERE (in_library=1 OR followed=1) AND enriched_dg=0 ORDER BY followed DESC, id ASC"
+                    "SELECT id, name FROM artists WHERE (in_library=1 OR followed=1) AND enriched_dg=0 ORDER BY (discogs_id IS NOT NULL) DESC, followed DESC, id ASC"
                 ).fetchall()
             ]
-        total = len(albums) + len(artists)
+
+        queue: list[tuple[str, int, str]] = []
+        max_len = max(len(albums), len(artists))
+        for i in range(max_len):
+            if i < len(artists):
+                queue.append(artists[i])
+            if i < len(albums):
+                queue.append(albums[i])
+
+        total = len(queue)
         done = 0
-        self._log("Discogs", f"Fila Discogs: {len(albums)} álbuns e {len(artists)} artistas pendentes.")
+        self._log("Discogs", f"Fila Discogs: {len(artists)} artistas e {len(albums)} álbuns intercalados.")
         self._emit(dg_done=0, dg_total=total, dg_current="")
 
-        for aid, title in albums:
+        for kind, eid, label in queue:
             if self._stop_event.is_set():
                 return
-            self._emit(dg_current=f"Álbum: {title}")
+            prefix = "Álbum" if kind == "album" else "Artista"
+            self._emit(dg_current=f"{prefix}: {label}")
             try:
-                await self.enrich_album_dg(aid)
-                self._log("Discogs", f"Álbum: {title}")
+                if kind == "album":
+                    await self.enrich_album_dg(eid)
+                else:
+                    await self.enrich_artist_dg(eid)
+                self._log("Discogs", f"{prefix}: {label}")
             except Exception as exc:
                 self.status["dg_errors"] = int(self.status.get("dg_errors") or 0) + 1
-                self._log("Discogs", f"Erro álbum {title}: {exc}", level="error")
-            done += 1
-            self._emit(
-                dg_done=done,
-                dg_total=total,
-                message=f"Enriquecendo... MB {self.status['mb_done']}/{self.status['mb_total']} | DG {done}/{total}",
-            )
-
-        for arid, name in artists:
-            if self._stop_event.is_set():
-                return
-            self._emit(dg_current=f"Artista: {name}")
-            try:
-                await self.enrich_artist_dg(arid)
-                self._log("Discogs", f"Artista: {name}")
-            except Exception as exc:
-                self.status["dg_errors"] = int(self.status.get("dg_errors") or 0) + 1
-                self._log("Discogs", f"Erro artista {name}: {exc}", level="error")
+                self._log("Discogs", f"Erro {prefix.lower()} {label}: {exc}", level="error")
             done += 1
             self._emit(
                 dg_done=done,
@@ -795,6 +809,12 @@ class SyncEngine:
                         (album_id, lid, li.get("catalog-number") or ""),
                     )
 
+            sp_yr = al.get("spotify_year")
+            if first_year and sp_yr and int(first_year) > int(sp_yr):
+                first_year = int(sp_yr)
+                first_date = al.get("spotify_release_date") or str(sp_yr)
+            norm_country = normalize_country_code(country)
+
             conn.execute(
                 """
                 UPDATE albums SET
@@ -822,7 +842,7 @@ class SyncEngine:
                     first_year,
                     primary_type,
                     json.dumps(sec_types),
-                    country,
+                    norm_country,
                     rating.get("value"),
                     int(rating.get("votes-count") or 0),
                     int(time.time()),
@@ -939,13 +959,15 @@ class SyncEngine:
                     if pname:
                         self.db.add_credit(conn, pname, "track", tid, role, "discogs", discogs_id=ex.get("id"))
 
-            # Use Discogs year if we don't have an earlier MB original_year
+            # Use Discogs year if we don't have an earlier original_year (and never newer than spotify_year)
+            sp_yr = al.get("spotify_year")
             cur_year = al.get("original_year")
             use_year = cur_year
             use_date = al.get("original_release_date")
-            if dg_year and (not cur_year or int(dg_year) < int(cur_year)):
+            if dg_year and (not sp_yr or int(dg_year) <= int(sp_yr)) and (not cur_year or int(dg_year) < int(cur_year)):
                 use_year = int(dg_year)
                 use_date = str(dg_year)
+            norm_country = normalize_country_code(country)
 
             conn.execute(
                 """
@@ -969,7 +991,7 @@ class SyncEngine:
                     release_id,
                     use_year,
                     use_date,
-                    country,
+                    norm_country,
                     notes,
                     rating_obj.get("average"),
                     int(rating_obj.get("count") or 0),

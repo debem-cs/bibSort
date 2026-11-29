@@ -25,9 +25,9 @@
       <nav class="nav-list">
         <button class="nav-item active" data-route="explore" onclick="navigate('explore')">
           <span class="nav-ico">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="11" cy="18" r="2" fill="currentColor"/></svg>
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="16" rx="2"/><circle cx="10" cy="12" r="2.5"/><path d="M17 7.5a4.5 4.5 0 0 1 0 9"/></svg>
           </span>
-          Explorar & Filtros
+          Álbuns
         </button>
         <button class="nav-item" data-route="artists" onclick="navigate('artists')">
           <span class="nav-ico">
@@ -94,7 +94,7 @@
         <div class="sync-msg" id="syncMsg">Pronto para sincronizar</div>
         <div class="sync-actions">
           <button class="btn btn-primary btn-sm" id="btnSyncAll" onclick="startSync('all')">Tudo</button>
-          <button class="btn btn-secondary btn-sm" id="btnSyncEnrich" onclick="startSync('enrich')" title="Enriquecer base atual no MusicBrainz e Discogs sem sincronizar o Spotify antes">Só MB/DG</button>
+          <button class="btn btn-secondary btn-sm" id="btnSyncEnrich" onclick="startSync('enrich')" title="Enriquecer base atual no MusicBrainz e Discogs sem sincronizar o Spotify antes">MB/DG</button>
           <button class="btn btn-ghost btn-sm" id="btnSyncSp" onclick="startSync('spotify')" title="Importar apenas a biblioteca do Spotify (rápido)">Spotify</button>
           <button class="btn btn-danger btn-sm hidden" id="btnSyncStop" onclick="stopSync()">Pausar</button>
         </div>

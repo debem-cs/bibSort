@@ -139,14 +139,21 @@ def create_app(db_path=DB_PATH) -> web.Application:
             "scope": q.get("scope", "library"),
             "q": q.get("q", ""),
             "countries": _split_csv(q.get("countries")),
+            "area": q.get("area", ""),
+            "year_min": q.get("year_min"),
+            "year_max": q.get("year_max"),
             "artist_type": q.get("artist_type", ""),
             "active_status": q.get("active_status", ""),
+            "label_id": q.get("label_id"),
+            "genres": _split_csv(q.get("genres")),
             "styles": _split_csv(q.get("styles")),
+            "mb_tags": _split_csv(q.get("mb_tags")),
+            "tag_mode": q.get("tag_mode", "OR"),
             "sort": q.get("sort", "name_asc"),
             "limit": q.get("limit", 60),
             "offset": q.get("offset", 0),
         }
-        return web.json_response(db.query_artists(params))
+        return web.json_response(await asyncio.to_thread(db.query_artists, params))
 
     async def handle_artist_detail(request: web.Request) -> web.Response:
         artist_id = int(request.match_info["id"])

@@ -25,6 +25,74 @@ def normalize_text(value: str | None) -> str:
     return s
 
 
+COUNTRY_NAME_TO_ISO: dict[str, str] = {
+    "brazil": "BR",
+    "brasil": "BR",
+    "us": "US",
+    "usa": "US",
+    "united states": "US",
+    "uk": "GB",
+    "united kingdom": "GB",
+    "great britain": "GB",
+    "england": "GB",
+    "germany": "DE",
+    "france": "FR",
+    "italy": "IT",
+    "spain": "ES",
+    "portugal": "PT",
+    "japan": "JP",
+    "canada": "CA",
+    "australia": "AU",
+    "new zealand": "NZ",
+    "argentina": "AR",
+    "chile": "CL",
+    "colombia": "CO",
+    "peru": "PE",
+    "uruguay": "UY",
+    "mexico": "MX",
+    "cuba": "CU",
+    "jamaica": "JM",
+    "netherlands": "NL",
+    "belgium": "BE",
+    "switzerland": "CH",
+    "austria": "AT",
+    "sweden": "SE",
+    "norway": "NO",
+    "denmark": "DK",
+    "finland": "FI",
+    "iceland": "IS",
+    "ireland": "IE",
+    "poland": "PL",
+    "czech republic": "CZ",
+    "hungary": "HU",
+    "greece": "GR",
+    "russia": "RU",
+    "ussr": "RU",
+    "ukraine": "UA",
+    "turkey": "TR",
+    "israel": "IL",
+    "south africa": "ZA",
+    "nigeria": "NG",
+    "india": "IN",
+    "south korea": "KR",
+    "china": "CN",
+}
+
+
+def normalize_country_code(value: str | None) -> str | None:
+    if not value:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    low = normalize_text(raw)
+    if low in COUNTRY_NAME_TO_ISO:
+        return COUNTRY_NAME_TO_ISO[low]
+    if len(raw) == 2 and raw.isalpha():
+        return raw.upper()
+    return raw
+
+
 def extract_year(date_str: str | None) -> int | None:
     if not date_str:
         return None
@@ -1150,6 +1218,32 @@ class Database:
             where.append(f"ar.country IN ({ph})")
             args.extend(countries)
 
+        area = (params.get("area") or "").strip()
+        if area:
+            like = f"%{area}%"
+            where.append("(ar.area LIKE ? OR ar.begin_area LIKE ?)")
+            args.extend([like, like])
+
+        year_min = params.get("year_min")
+        if year_min not in (None, ""):
+            ym = int(year_min)
+            where.append(
+                "(CAST(SUBSTR(ar.begin_date, 1, 4) AS INTEGER) >= ? OR "
+                "(ar.begin_date IS NULL AND EXISTS (SELECT 1 FROM album_artists aa JOIN albums al ON al.id=aa.album_id "
+                "WHERE aa.artist_id=ar.id AND COALESCE(al.original_year, al.spotify_year) >= ?)))"
+            )
+            args.extend([ym, ym])
+
+        year_max = params.get("year_max")
+        if year_max not in (None, ""):
+            yx = int(year_max)
+            where.append(
+                "((ar.begin_date IS NOT NULL AND CAST(SUBSTR(ar.begin_date, 1, 4) AS INTEGER) BETWEEN 1850 AND ?) OR "
+                "(ar.begin_date IS NULL AND EXISTS (SELECT 1 FROM album_artists aa JOIN albums al ON al.id=aa.album_id "
+                "WHERE aa.artist_id=ar.id AND COALESCE(al.original_year, al.spotify_year) <= ?)))"
+            )
+            args.extend([yx, yx])
+
         artist_type = (params.get("artist_type") or "").strip()
         if artist_type:
             where.append("ar.artist_type = ?")
@@ -1161,22 +1255,52 @@ class Database:
         elif active_status == "ended":
             where.append("ar.ended = 1")
 
-        styles = [normalize_text(v) for v in (params.get("styles") or []) if v]
-        if styles:
-            ph = ",".join("?" for _ in styles)
+        label_id = params.get("label_id")
+        if label_id not in (None, ""):
             where.append(
-                f"""(
-                    EXISTS (SELECT 1 FROM tags_genres tg WHERE tg.entity_type='artist' AND tg.entity_id=ar.id AND tg.name_norm IN ({ph}))
-                    OR EXISTS (SELECT 1 FROM album_artists aa JOIN tags_genres tg ON tg.entity_type='album' AND tg.entity_id=aa.album_id WHERE aa.artist_id=ar.id AND tg.name_norm IN ({ph}))
-                )"""
+                "EXISTS (SELECT 1 FROM album_artists aa JOIN album_labels abl ON abl.album_id=aa.album_id "
+                "WHERE aa.artist_id=ar.id AND abl.label_id=?)"
             )
-            args.extend(styles + styles)
+            args.append(int(label_id))
+
+        tag_mode = (params.get("tag_mode") or "OR").upper()
+        genres = [normalize_text(v) for v in (params.get("genres") or []) if v]
+        styles = [normalize_text(v) for v in (params.get("styles") or []) if v]
+        mb_tags = [normalize_text(v) for v in (params.get("mb_tags") or []) if v]
+
+        def _apply_artist_tags(vals: list[str], sources: tuple[str, ...]) -> None:
+            if not vals:
+                return
+            sph = ",".join("?" for _ in sources)
+            if tag_mode == "AND":
+                for v in vals:
+                    where.append(
+                        f"""(
+                            EXISTS (SELECT 1 FROM tags_genres tg WHERE tg.entity_type='artist' AND tg.entity_id=ar.id AND tg.source IN ({sph}) AND tg.name_norm=?)
+                            OR EXISTS (SELECT 1 FROM album_artists aa JOIN tags_genres tg ON tg.entity_type='album' AND tg.entity_id=aa.album_id WHERE aa.artist_id=ar.id AND tg.source IN ({sph}) AND tg.name_norm=?)
+                        )"""
+                    )
+                    args.extend([*sources, v, *sources, v])
+            else:
+                vph = ",".join("?" for _ in vals)
+                where.append(
+                    f"""(
+                        EXISTS (SELECT 1 FROM tags_genres tg WHERE tg.entity_type='artist' AND tg.entity_id=ar.id AND tg.source IN ({sph}) AND tg.name_norm IN ({vph}))
+                        OR EXISTS (SELECT 1 FROM album_artists aa JOIN tags_genres tg ON tg.entity_type='album' AND tg.entity_id=aa.album_id WHERE aa.artist_id=ar.id AND tg.source IN ({sph}) AND tg.name_norm IN ({vph}))
+                    )"""
+                )
+                args.extend([*sources, *vals, *sources, *vals])
+
+        _apply_artist_tags(genres, ("discogs_genre",))
+        _apply_artist_tags(styles, ("discogs_style",))
+        _apply_artist_tags(mb_tags, ("mb_tag", "mb_genre"))
 
         sort_map = {
             "name_asc": "ar.name_norm ASC",
             "albums_desc": "album_count DESC, ar.name_norm ASC",
-            "begin_asc": "COALESCE(ar.begin_date, '9999') ASC, ar.name_norm ASC",
-            "begin_desc": "COALESCE(ar.begin_date, '0000') DESC, ar.name_norm ASC",
+            "begin_asc": "COALESCE(NULLIF(ar.begin_date, ''), '9999') ASC, ar.name_norm ASC",
+            "begin_desc": "COALESCE(NULLIF(ar.begin_date, ''), '0000') DESC, ar.name_norm ASC",
+            "rating_desc": "COALESCE(ar.mb_rating, 0) DESC, ar.mb_rating_count DESC, ar.name_norm ASC",
         }
         order_by = sort_map.get(params.get("sort") or "name_asc", sort_map["name_asc"])
         limit = min(int(params.get("limit") or 60), 200)
@@ -1494,10 +1618,12 @@ class Database:
             lab = dict(row)
             alb_rows = conn.execute(
                 """
-                SELECT DISTINCT al.*, abl.catno
+                SELECT al.*,
+                       GROUP_CONCAT(DISTINCT NULLIF(NULLIF(NULLIF(abl.catno, ''), 'none'), '[none]')) AS catno
                 FROM album_labels abl JOIN albums al ON al.id=abl.album_id
                 WHERE abl.label_id=?
-                ORDER BY COALESCE(al.original_year, al.spotify_year, 0) DESC
+                GROUP BY al.id
+                ORDER BY COALESCE(al.original_year, al.spotify_year, 0) DESC, al.title_norm ASC
                 """,
                 (label_id,),
             ).fetchall()
@@ -2234,7 +2360,7 @@ class Database:
                     SELECT DISTINCT tg.source, tg.name_norm, tg.name
                     FROM album_artists aa
                     JOIN tags_genres tg ON tg.entity_type='album' AND tg.entity_id=aa.album_id
-                    WHERE aa.artist_id = ? AND tg.source IN ('discogs_style', 'discogs_genre', 'musicbrainz')
+                    WHERE aa.artist_id = ? AND tg.source IN ('discogs_style', 'discogs_genre', 'mb_tag', 'mb_genre')
                 )
                 SELECT aa2.artist_id, mt.source, mt.name, COUNT(DISTINCT aa2.album_id) AS cnt
                 FROM my_tags mt
@@ -2245,7 +2371,7 @@ class Database:
                 """,
                 (artist_id, artist_id),
             ).fetchall():
-                w = 3.0 if r["source"] == "discogs_style" else (2.0 if r["source"] == "musicbrainz" else 1.0)
+                w = 3.0 if r["source"] == "discogs_style" else (2.0 if r["source"] in ("mb_tag", "mb_genre") else 1.0)
                 _add(int(r["artist_id"]), w, r["name"])
 
             # 3. Shared MusicBrainz artist tags

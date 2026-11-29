@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections import defaultdict
 from typing import Any
@@ -9,6 +10,23 @@ from typing import Any
 from clients.spotify import SpotifyClient
 from db import Database, normalize_text
 from sync import clean_album_title
+
+_VOLUME_SUFFIX_RE = re.compile(r"\b(?:vol(?:ume)?\.?|pt\.?|part)\s*(\d+|[ivx]+)\s*$|(?:\s+)(\d+)\s*$", re.IGNORECASE)
+_HOMONYM_YEAR_RE = re.compile(r"\(\s*((?:19|20)\d{2})\s*\)\s*$")
+
+
+def _volume_tag(title: str) -> str:
+    m_yr = _HOMONYM_YEAR_RE.search(title.strip())
+    if m_yr:
+        return f"y{m_yr.group(1)}"
+    m = _VOLUME_SUFFIX_RE.search(normalize_text(clean_album_title(title)))
+    if not m:
+        return ""
+    return (m.group(1) or m.group(2) or "").lower()
+
+
+def _alnum_title(title: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", normalize_text(clean_album_title(title)))
 
 
 class HygieneEngine:
@@ -153,6 +171,7 @@ class HygieneEngine:
                 SELECT al.id, al.spotify_id, al.title, al.title_norm, al.cover_url,
                        al.spotify_url, al.spotify_year, al.original_year, al.total_tracks,
                        al.added_at, al.upc,
+                       al.mb_release_group_id, al.discogs_master_id,
                        ast.artist_names,
                        ast.primary_artist_id,
                        COALESCE(ts.playable_tracks, 0) AS playable_tracks,
@@ -165,22 +184,59 @@ class HygieneEngine:
                 """
             ).fetchall()
 
-        groups: dict[tuple[Any, str], list[dict[str, Any]]] = defaultdict(list)
-        for r in rows:
-            d = dict(r)
-            key = (d["primary_artist_id"], normalize_text(clean_album_title(d["title"])))
-            groups[key].append(d)
+        albums = [dict(r) for r in rows]
+        n = len(albums)
+        parent = list(range(n))
+
+        def _find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def _union(a: int, b: int) -> None:
+            ra, rb = _find(a), _find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        by_alnum: dict[tuple[Any, str], list[int]] = defaultdict(list)
+        by_mb_rg: dict[tuple[str, str], list[int]] = defaultdict(list)
+        by_dg_master: dict[tuple[Any, int, str], list[int]] = defaultdict(list)
+
+        for idx, d in enumerate(albums):
+            aid = d["primary_artist_id"]
+            alnum = _alnum_title(d["title"])
+            vol = _volume_tag(d["title"])
+            if alnum:
+                by_alnum[(aid, f"{alnum}::{vol}" if vol.startswith("y") else alnum)].append(idx)
+            if d.get("mb_release_group_id"):
+                by_mb_rg[(str(d["mb_release_group_id"]), vol)].append(idx)
+            if d.get("discogs_master_id"):
+                by_dg_master[(aid, int(d["discogs_master_id"]), vol)].append(idx)
+
+        for bucket_map in (by_alnum, by_mb_rg, by_dg_master):
+            for idxs in bucket_map.values():
+                if len(idxs) > 1:
+                    first = idxs[0]
+                    for other in idxs[1:]:
+                        _union(first, other)
+
+        clusters: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for idx, d in enumerate(albums):
+            clusters[_find(idx)].append(d)
 
         result = []
-        for (artist_id, clean_norm), items in groups.items():
+        for items in clusters.values():
             if len(items) < 2:
                 continue
+            items.sort(key=lambda x: (-(x["playable_tracks"] or 0), -(x["total_tracks"] or 0), x["added_at"] or ""))
+            artist_id = items[0]["primary_artist_id"]
+            clean_norm = _alnum_title(items[0]["title"]) or items[0]["title_norm"]
             group_key = f"{artist_id}::{clean_norm}"
             if group_key in ignored:
                 continue
             raw_titles = {i["title_norm"] for i in items}
             match_type = "exact" if len(raw_titles) == 1 else "edition"
-            items.sort(key=lambda x: (-(x["playable_tracks"] or 0), -(x["total_tracks"] or 0), x["added_at"] or ""))
             result.append(
                 {
                     "group_key": group_key,

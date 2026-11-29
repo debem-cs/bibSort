@@ -227,6 +227,16 @@ class TestCoreLogicAndHygiene(unittest.TestCase):
         self.assertGreaterEqual(ins["remaster_shift_count"], 1)
         self.assertTrue(any(c["code"] == "BR" for c in ins["countries"]))
 
+        # Label detail must NOT duplicate an album that has multiple catno rows for the same label
+        with self.db.session() as conn:
+            lid = conn.execute("SELECT id FROM labels WHERE name='Philips'").fetchone()[0]
+            conn.execute(
+                "INSERT INTO album_labels (album_id, label_id, catno, source) VALUES (?, ?, '', 'musicbrainz')",
+                (self.ids["alb1"], lid),
+            )
+        lab = self.db.get_label_detail(lid)
+        self.assertEqual(len(lab["albums"]), 1)
+
         # Artist network & shortest path via shared label 'Philips'
         net = self.db.get_artist_network(self.ids["art1"])
         self.assertTrue(any(e["target"] == self.ids["art2"] for e in net["edges"]))
@@ -313,6 +323,11 @@ class TestApiEndpoints(AioHTTPTestCase):
         self.assertEqual(resp.status, 200)
         path = await resp.json()
         self.assertTrue(path["found"])
+
+        resp = await self.client.get("/api/artists?styles=MPB&countries=BR&year_min=1970&year_max=1979")
+        self.assertEqual(resp.status, 200)
+        ar_res = await resp.json()
+        self.assertEqual(ar_res["total"], 2)
 
 
 if __name__ == "__main__":

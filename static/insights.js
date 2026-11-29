@@ -114,7 +114,7 @@ function _renderGeoTab(body, data) {
     <div class="panel-box" style="margin-bottom:16px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
         <h3 style="margin:0;">Mapa Geográfico da Biblioteca (${countries.length} países)</h3>
-        <span class="section-sub">Clique em um país para filtrar no Explorar</span>
+        <span class="section-sub">Clique em um país para filtrar em Álbuns</span>
       </div>
       ${
         countries.length
@@ -197,7 +197,7 @@ function _renderTimelineTab(body, data) {
                   const origPct = Math.round((d.original_count / maxVal) * 100);
                   const spPct = Math.round((d.spotify_count / maxVal) * 100);
                   return `
-                    <div class="tl-row" onclick="jumpToDecadeExplore(${d.decade})" title="Clique para filtrar ${d.decade}s no Explorar">
+                    <div class="tl-row" onclick="jumpToDecadeExplore(${d.decade})" title="Clique para filtrar ${d.decade}s em Álbuns">
                       <div class="tl-label">${d.decade}s</div>
                       <div class="tl-tracks">
                         <div class="tl-bar-wrap">
