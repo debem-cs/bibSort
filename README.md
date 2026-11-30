@@ -6,6 +6,28 @@ Aplicação web local (`aiohttp` + `SQLite`) com interface estilo Spotify que in
 
 ## Instalação e Execução
 
+### Opção 1 — Executável pronto (sem instalar Python)
+
+Baixe o executável do seu sistema (**Windows**, **macOS** ou **Linux**) na aba **Releases** do GitHub e dê dois cliques:
+- O BibSort abre automaticamente em `http://127.0.0.1:8000`.
+- `bibsort.db` e `credentials.txt` são salvos na pasta de dados do usuário (`%APPDATA%\BibSort` no Windows, `~/Library/Application Support/BibSort` no macOS, `~/.local/share/bibsort` no Linux).
+- Para encerrar o servidor local, use **Configurações (engrenagem) → Encerrar BibSort**.
+
+Para gerar o executável localmente com PyInstaller:
+
+```bash
+pip install -r requirements.txt pyinstaller
+pyinstaller --clean --noconfirm bibsort.spec
+```
+
+Para publicar automaticamente builds de Windows, macOS e Linux via GitHub Actions:
+
+```bash
+git tag v1.1.0 && git push --tags
+```
+
+### Opção 2 — Rodando a partir do código-fonte
+
 ```bash
 pip install -r requirements.txt
 python3 app.py

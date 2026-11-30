@@ -487,6 +487,12 @@ class TestApiEndpoints(AioHTTPTestCase):
         self.assertEqual(len(page2["items"]), 1)
         self.assertEqual(page2["offset"], 1)
 
+    async def test_system_shutdown_endpoint(self) -> None:
+        resp = await self.client.post("/api/system/shutdown")
+        self.assertEqual(resp.status, 200)
+        data = await resp.json()
+        self.assertTrue(data["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -302,6 +302,13 @@ a:hover { text-decoration: underline; }
   background: #242424;
   border-color: #3a3a3a;
 }
+.config-menu-danger:hover {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+.config-ico-danger {
+  color: #f87171 !important;
+}
 .config-item-ico {
   width: 28px;
   height: 28px;

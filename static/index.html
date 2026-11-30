@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BibSort — Biblioteca Musical Inteligente</title>
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
 </head>
 <body>
   <div class="app-shell">
@@ -155,6 +155,16 @@
                   <button class="btn btn-danger btn-sm hidden" id="btnSyncStop" data-about="sync:stop" onclick="stopSync()">Pausar</button>
                 </div>
               </div>
+              <div class="config-menu-divider"></div>
+              <button type="button" class="config-menu-item config-menu-danger" data-about="topbar:shutdown" onclick="shutdownBibSort()">
+                <span class="config-item-ico config-ico-danger">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                </span>
+                <div class="config-item-text">
+                  <div class="config-item-title">Encerrar BibSort</div>
+                  <div class="config-item-sub">Desliga o servidor local com segurança</div>
+                </div>
+              </button>
             </div>
           </div>
         </div>
@@ -170,7 +180,7 @@
     <div class="modal-dialog" id="playlistModalBody"></div>
   </div>
   <div class="toast hidden" id="toast"></div>
-  <script src="/static/core.js?v=5"></script>
+  <script src="/static/core.js?v=6"></script>
   <script src="/static/catalog.js?v=5"></script>
   <script src="/static/details.js?v=6"></script>
   <script src="/static/directories.js?v=5"></script>
@@ -178,7 +188,7 @@
   <script src="/static/playlists.js?v=5"></script>
   <script src="/static/insights.js?v=5"></script>
   <script src="/static/settings.js?v=5"></script>
-  <script src="/static/about_mode.js?v=13"></script>
+  <script src="/static/about_mode.js?v=14"></script>
   <script src="/static/app.js?v=5"></script>
 </body>
 </html>

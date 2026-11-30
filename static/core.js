@@ -202,6 +202,23 @@ function closeConfigMenu() {
   btn.classList.remove('open');
 }
 
+async function shutdownBibSort() {
+  closeConfigMenu();
+  if (!confirm('Deseja encerrar o servidor local do BibSort?')) return;
+  try {
+    await api('/api/system/shutdown', { method: 'POST' });
+  } catch {}
+  const content = document.getElementById('appContent');
+  if (content) {
+    content.innerHTML = `
+      <div class="empty-state" style="padding:64px 20px;">
+        <h2 style="margin:0 0 8px;">BibSort encerrado</h2>
+        <div class="section-sub">O servidor local foi desligado com segurança. Você já pode fechar esta aba.</div>
+      </div>
+    `;
+  }
+}
+
 document.addEventListener('click', (ev) => {
   const wrap = document.getElementById('configMenuWrap');
   if (wrap && !wrap.contains(ev.target)) {

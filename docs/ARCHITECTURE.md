@@ -40,6 +40,9 @@ v3/
 │   └── app.js                 # Bootstrap inicial da SPA (executa por último)
 ├── tests/
 │   └── test_app.py            # Testes unitários e de integração HTTP (aiohttp TestClient + SQLite temporário)
+├── bibsort.spec               # Especificação PyInstaller para executável standalone único (Windows/macOS/Linux)
+├── .github/workflows/
+│   └── release.yml            # CI/CD: executa pytest, gera binários para 3 plataformas e publica GitHub Release em tags v*
 └── docs/
     └── ARCHITECTURE.md        # Este documento
 ```

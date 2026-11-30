@@ -6,7 +6,9 @@ import asyncio
 import html
 import json
 import re
+import socket
 import sys
+import threading
 import webbrowser
 from typing import Any
 
@@ -49,6 +51,7 @@ MB_KEY: web.AppKey[MusicBrainzClient] = web.AppKey("mb", MusicBrainzClient)
 DISCOGS_KEY: web.AppKey[DiscogsClient] = web.AppKey("discogs", DiscogsClient)
 ENGINE_KEY: web.AppKey[SyncEngine] = web.AppKey("engine", SyncEngine)
 HYGIENE_KEY: web.AppKey[HygieneEngine] = web.AppKey("hygiene", HygieneEngine)
+SHUTDOWN_KEY: web.AppKey[asyncio.Event] = web.AppKey("shutdown_event", asyncio.Event)
 
 
 def create_app(db_path=DB_PATH) -> web.Application:
@@ -880,23 +883,66 @@ def create_app(db_path=DB_PATH) -> web.Application:
     app.router.add_post("/api/playlists/{id:\\d+}/remove-items", handle_playlist_remove_items)
     app.router.add_post("/api/playlists/preview-smart", handle_playlist_preview_smart)
     app.router.add_post("/api/playlists/create-smart", handle_playlist_create_smart)
+    async def handle_system_shutdown(request: web.Request) -> web.Response:
+        engine.stop_sync()
+        ev = request.app.get(SHUTDOWN_KEY)
+        if ev is not None:
+            loop = asyncio.get_running_loop()
+            loop.call_later(0.2, ev.set)
+        return web.json_response({"ok": True})
+
     app.router.add_get("/api/settings/credentials", handle_get_credentials)
     app.router.add_post("/api/settings/credentials", handle_save_credentials)
     app.router.add_post("/api/settings/test", handle_test_credentials)
+    app.router.add_post("/api/system/shutdown", handle_system_shutdown)
 
     return app
 
 
+def _is_port_in_use(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.35)
+        return sock.connect_ex((host, port)) == 0
+
+
+async def _run_server(app: web.Application, host: str, port: int, open_browser: bool) -> None:
+    shutdown_event = asyncio.Event()
+    app[SHUTDOWN_KEY] = shutdown_event
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, host, port)
+    await site.start()
+
+    url = f"http://{host}:{port}"
+    print(f"BibSort v3 rodando em {url} (Ctrl+C ou menu Configurações → Encerrar)")
+    if open_browser:
+        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+
+    try:
+        await shutdown_event.wait()
+    finally:
+        await runner.cleanup()
+
+
 def main() -> None:
-    app = create_app()
     url = f"http://{HOST}:{PORT}"
-    print(f"BibSort v3 rodando em {url} (Ctrl+C para encerrar)")
-    if "--no-browser" not in sys.argv:
-        try:
-            webbrowser.open(url)
-        except Exception:
-            pass
-    web.run_app(app, host=HOST, port=PORT, print=None)
+    open_browser = "--no-browser" not in sys.argv
+
+    # If another BibSort instance is already listening on HOST:PORT, just open it instead of crashing.
+    if _is_port_in_use(HOST, PORT):
+        print(f"BibSort já está em execução em {url}")
+        if open_browser:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+        return
+
+    app = create_app()
+    try:
+        asyncio.run(_run_server(app, HOST, PORT, open_browser))
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

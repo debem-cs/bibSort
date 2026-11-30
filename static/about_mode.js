@@ -128,8 +128,13 @@
     'topbar:config': {
       title: 'Menu de Configurações & Sincronização',
       sources: ['Spotify', 'MusicBrainz', 'Discogs', 'Base Local'],
-      how: 'Centraliza no canto superior direito o acesso às Credenciais & Conexões e ao controle rápido de Sincronização (com indicador luminoso quando há sync em andamento).',
-      why: 'Mantém a barra lateral focada em navegação e descoberta, deixando ações administrativas e de manutenção agrupadas num único ponto.',
+      how: 'Centraliza no canto superior direito o acesso às Credenciais & Conexões, controle de Sincronização (com indicador luminoso quando há sync em andamento) e encerramento seguro do servidor local.',
+      why: 'Mantém a barra lateral focada em navegação e descoberta, deixando ações administrativas agrupadas num único ponto.',
+    },
+    'topbar:shutdown': {
+      title: 'Encerrar BibSort',
+      sources: ['Base Local'],
+      how: 'Interrompe qualquer sincronização em andamento, fecha as conexões com segurança e desliga o servidor local do BibSort (ideal ao usar o executável standalone).',
     },
     'inspector:live': {
       title: 'Painel de Inspeção ao Vivo',
@@ -801,6 +806,7 @@
     'topbar:stats': 'GET /api/stats • database/core.py · static/core.js',
     'topbar:about': 'Client-side Inspector • static/about_mode.js',
     'topbar:config': 'Menu Configurações • static/index.html · static/core.js',
+    'topbar:shutdown': 'POST /api/system/shutdown • app.py · static/core.js',
     'inspector:live': 'Fetch Interceptor • static/about_mode.js',
     'inspector:architecture': 'Modal Arquitetura • static/about_mode.js',
     'inspector:queries_modal': 'Monitor de Consultas • static/about_mode.js',
@@ -1142,6 +1148,7 @@
     if (pathname === '/api/search') return 'Busca Global';
     if (pathname.startsWith('/api/hygiene')) return 'Auditoria de Higiene';
     if (pathname.startsWith('/api/settings')) return 'Credenciais & Testes';
+    if (pathname === '/api/system/shutdown') return 'Encerrar BibSort';
     if (pathname.startsWith('/api/sync')) return 'Controle de Sync';
     if (/^\/api\/artists\/\d+\/similar$/.test(pathname)) return 'Similares';
     if (/^\/api\/artists\/\d+\/external-credits$/.test(pathname)) return 'Créditos externos';

@@ -4,18 +4,37 @@ from __future__ import annotations
 
 import configparser
 import os
+import sys
 import threading
 from pathlib import Path
 
+IS_FROZEN = bool(getattr(sys, "frozen", False))
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("BIBSORT_DATA_DIR", str(BASE_DIR))).expanduser().resolve()
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)).resolve()
+
+
+def _default_data_dir() -> Path:
+    """Returns the repository dir in dev mode, or the OS user-data dir when packaged."""
+    if not IS_FROZEN:
+        return BASE_DIR
+    if sys.platform == "win32":
+        root = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+        return root / "BibSort"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "BibSort"
+    xdg = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    return xdg / "bibsort"
+
+
+DATA_DIR = Path(os.environ.get("BIBSORT_DATA_DIR", str(_default_data_dir()))).expanduser().resolve()
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 CREDENTIALS_PATH = Path(
     os.environ.get("BIBSORT_CREDENTIALS_PATH", str(DATA_DIR / "credentials.txt"))
 ).expanduser().resolve()
 DB_PATH = Path(
     os.environ.get("BIBSORT_DB_PATH", str(DATA_DIR / "bibsort.db"))
 ).expanduser().resolve()
-STATIC_DIR = BASE_DIR / "static"
+STATIC_DIR = BUNDLE_DIR / "static"
 
 HOST = os.environ.get("BIBSORT_HOST", "127.0.0.1")
 PORT = int(os.environ.get("BIBSORT_PORT", "8000"))
@@ -105,6 +124,7 @@ class Credentials:
             self._write_locked()
 
     def _write_locked(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.path.with_suffix(".txt.tmp")
         with open(tmp_path, "w", encoding="utf-8") as f:
             self._cfg.write(f)
@@ -118,6 +138,8 @@ class Credentials:
         return {
             "file_exists": self.path.exists(),
             "file_path": str(self.path),
+            "data_dir": str(DATA_DIR),
+            "is_frozen": IS_FROZEN,
             "spotify_configured": bool(sp),
             "spotify_masked": masked_sp,
             "spotify_has_tokens": bool(self.spotify_refresh_token or self.spotify_access_token),

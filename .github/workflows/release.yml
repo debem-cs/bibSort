@@ -1,0 +1,92 @@
+name: Build & Release Standalone Executables
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Run pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+      - name: Run test suite
+        run: pytest -v
+
+  build:
+    name: Build (${{ matrix.artifact_name }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_name: BibSort-linux-x86_64
+            ext: ""
+          - os: windows-latest
+            artifact_name: BibSort-windows-x86_64
+            ext: ".exe"
+          - os: macos-latest
+            artifact_name: BibSort-macos-arm64
+            ext: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Build standalone executable
+        run: pyinstaller --clean --noconfirm bibsort.spec
+      - name: Rename binary with platform suffix
+        shell: bash
+        run: |
+          mv "dist/BibSort${{ matrix.ext }}" "dist/${{ matrix.artifact_name }}${{ matrix.ext }}"
+          if [ "${{ matrix.os }}" != "windows-latest" ]; then
+            chmod +x "dist/${{ matrix.artifact_name }}${{ matrix.ext }}"
+          fi
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/${{ matrix.artifact_name }}${{ matrix.ext }}
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ### Como usar (sem instalar Python)
+            1. Baixe o executável do seu sistema abaixo (`Windows`, `macOS` ou `Linux`).
+            2. Dê dois cliques para abrir o BibSort automaticamente no navegador (`http://127.0.0.1:8000`).
+            3. Na primeira execução, configure suas credenciais em **Configurações (engrenagem) → Credenciais & Conexões**.
+            4. Para encerrar o servidor local, use **Configurações (engrenagem) → Encerrar BibSort**.
+
+            > **Nota de segurança na 1ª execução:** como o binário não possui assinatura comercial paga, o **Windows SmartScreen** pode pedir *Mais informações → Executar assim mesmo*, e o **macOS** pode pedir *Clique direito → Abrir*.
+          files: release-assets/*
