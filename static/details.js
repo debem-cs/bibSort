@@ -1,11 +1,20 @@
 /* BibSort — Artist, Album & Track/Work Detail Views + Manual Match Modal */
 
+// Bug note (2026-11): Async enrich/discography/covers/match calls previously rendered
+// directly into #appContent upon completion, pulling the user back to an old detail page
+// if they had already navigated away. Always guard DOM updates with this route check.
+function _isStillOnDetailRoute(page, id) {
+  const cur = parseRoute();
+  return cur.page === page && String(cur.param) === String(id);
+}
+
 // ------------------------------------------------------------------
 // View 3: Artist Detail Page
 // ------------------------------------------------------------------
 async function renderArtistDetail(container, artistId) {
   container.innerHTML = `<div class="loading-state">Carregando artista...</div>`;
   let ar = await api(`/api/artists/${artistId}`);
+  if (!_isStillOnDetailRoute('artist', artistId)) return;
 
   // Auto-enrich on first visit if not yet enriched
   if (!ar.enriched_mb || !ar.enriched_dg) {
@@ -13,6 +22,7 @@ async function renderArtistDetail(container, artistId) {
     try {
       ar = await api(`/api/artists/${artistId}/enrich`, { method: 'POST' });
     } catch {}
+    if (!_isStillOnDetailRoute('artist', artistId)) return;
   }
   renderArtistMarkup(container, ar, false);
 }
@@ -54,7 +64,7 @@ function renderArtistMarkup(container, ar, enriching) {
         ${ar.image_url ? `<img src="${esc(ar.image_url)}" alt="" />` : `<div class="cover-placeholder">${placeholderIcon("artist")}</div>`}
       </div>
       <div class="hero-info">
-        <div class="hero-kicker">${esc(ar.artist_type || 'Artista')} ${ar.followed ? '• Seguido' : ''} ${enriching ? '• Enriquecendo MB/Discogs...' : ''}</div>
+        <div class="hero-kicker">${esc(ar.artist_type || 'Artista')} ${ar.followed ? '• Seguido' : ''} ${!ar.spotify_id ? '• Sem perfil no Spotify' : ''} ${enriching ? '• Enriquecendo MB/Discogs...' : ''}</div>
         <h1 class="hero-title">${esc(ar.name)}</h1>
         ${ar.disambiguation ? `<div style="color:var(--text-secondary)">${esc(ar.disambiguation)}</div>` : ''}
         <div class="hero-meta">
@@ -63,21 +73,45 @@ function renderArtistMarkup(container, ar, enriching) {
           ${ar.mb_rating ? `<span>Nota ${Number(ar.mb_rating).toFixed(1)} MB (${ar.mb_rating_count})</span>` : ''}
         </div>
         <div class="card-tags" style="margin-top:4px;">
-          ${(ar.album_styles || []).slice(0, 8).map((s) => `<span class="tag-pill tag-style" onclick="jumpToTagFilter('styles','${escJs(s.name)}')">${esc(s.name)}</span>`).join('')}
-          ${(ar.tags || []).slice(0, 8).map((t) => `<span class="tag-pill tag-mb" onclick="jumpToTagFilter('mb_tags','${escJs(t.name)}')">${esc(t.name)}</span>`).join('')}
+          ${(() => {
+            const seen = new Set();
+            const pills = [];
+            (ar.album_styles || []).slice(0, 8).forEach((s) => {
+              const k = String(s.name || '').trim().toLowerCase();
+              if (!k || seen.has(k)) return;
+              seen.add(k);
+              pills.push(`<span class="tag-pill tag-style" onclick="jumpToTagFilter('styles','${escJs(s.name)}')">${esc(s.name)}</span>`);
+            });
+            (ar.tags || []).slice(0, 12).forEach((t) => {
+              const k = String(t.name || '').trim().toLowerCase();
+              if (!k || seen.has(k)) return;
+              seen.add(k);
+              pills.push(`<span class="tag-pill ${t.source === 'spotify_genre' ? 'tag-genre' : 'tag-mb'}" onclick="jumpToTagFilter('mb_tags','${escJs(t.name)}')">${esc(t.name)}</span>`);
+            });
+            return pills.join('');
+          })()}
         </div>
         <div class="hero-actions">
           ${ar.spotify_url ? `<a class="btn btn-primary btn-sm" href="${esc(ar.spotify_url)}" target="_blank">▶ Abrir no Spotify</a>` : ''}
           ${
-            ar.followed
-              ? `<button class="btn btn-secondary btn-sm" onclick="hygieneUnfollow([${ar.id}], true)">Seguindo (Deixar de seguir)</button>`
-              : `<button class="btn btn-primary btn-sm" onclick="hygieneFollow([${ar.id}], true)">+ Seguir no Spotify</button>`
+            ar.spotify_id
+              ? ar.followed
+                ? `<button class="btn btn-secondary btn-sm" onclick="hygieneUnfollow([${ar.id}], true)">Seguindo (Deixar de seguir)</button>`
+                : `<button class="btn btn-primary btn-sm" onclick="hygieneFollow([${ar.id}], true)">+ Seguir no Spotify</button>`
+              : ''
           }
-          <button class="btn btn-secondary btn-sm" onclick="loadFullDiscography(${ar.id})">
-            ${ar.discography_loaded ? '↻ Atualizar discografia Spotify' : 'Carregar discografia completa do Spotify'}
-          </button>
-          <button class="btn btn-secondary btn-sm" onclick="openSmartPlaylistModal('artist', ${ar.id}, '${escJs(ar.name)}')">+ Criar Playlist</button>
-          <button class="btn btn-ghost btn-sm" onclick="navigate('insights/network/${ar.id}')">Conexões</button>
+          ${
+            ar.spotify_id
+              ? `<button class="btn btn-secondary btn-sm" onclick="loadFullDiscography(${ar.id})">
+                  ${ar.discography_loaded ? '↻ Atualizar discografia Spotify' : 'Carregar discografia completa do Spotify'}
+                </button>`
+              : ''
+          }
+          ${
+            ar.spotify_id || (ar.albums || []).length
+              ? `<button class="btn btn-secondary btn-sm" onclick="openSmartPlaylistModal('artist', ${ar.id}, '${escJs(ar.name)}')">+ Criar Playlist</button>`
+              : ''
+          }
           <button class="btn btn-ghost btn-sm" onclick="reEnrichArtist(${ar.id})">↻ Re-enriquecer MB/Discogs</button>
           <button class="btn btn-ghost btn-sm" onclick="openManualMatchModal('artist', ${ar.id}, '${escJs(ar.name)}', '${escJs(ar.mbid || '')}', '${escJs(ar.discogs_id || '')}')">Corrigir Match</button>
         </div>
@@ -98,7 +132,9 @@ function renderArtistMarkup(container, ar, enriching) {
               `
                 )
                 .join('')
-            : `<div class="empty-state">Nenhum álbum carregado ainda. Clique em "Carregar discografia completa do Spotify" acima.</div>`
+            : ar.spotify_id
+              ? `<div class="empty-state">Nenhum álbum carregado ainda. Clique em "Carregar discografia completa do Spotify" acima.</div>`
+              : `<div class="empty-state">Este artista não possui perfil vinculado no Spotify. Os dados biográficos e relações exibidos vêm do MusicBrainz / Discogs.</div>`
         }
       </div>
 
@@ -113,16 +149,89 @@ function renderArtistMarkup(container, ar, enriching) {
             ? `<div class="panel-box"><h3>Parcerias & Colaborações (${ar.collaborators.length})</h3><div class="credit-list">
                 ${ar.collaborators
                   .map(
-                    (c) => `
-                  <div class="credit-item" onclick="navigate('artist/${c.id}')">
-                    <span><strong>${esc(c.name)}</strong> ${c.country ? `<span style="color:var(--text-muted)">(${esc(c.country)})</span>` : ''}</span>
-                    <span class="credit-role">${c.album_count} ${c.album_count === 1 ? 'disco' : 'discos'} · ${esc(c.sample_album || '')}</span>
+                    (c, idx) => `
+                  <div class="collab-group" id="collabGroup_${idx}">
+                    <div class="credit-item" onclick="toggleCollabAlbums(${idx})">
+                      <span>
+                        <a class="collab-artist-link" href="#artist/${c.id}" onclick="event.stopPropagation(); navigate('artist/${c.id}'); return false;"><strong>${esc(c.name)}</strong></a>
+                        ${c.country ? `<span style="color:var(--text-muted)">(${esc(c.country)})</span>` : ''}
+                      </span>
+                      <span class="credit-role">${c.album_count} ${c.album_count === 1 ? 'disco' : 'discos'} · ${esc(c.sample_album || '')}<span class="collab-chevron">▸</span></span>
+                    </div>
+                    <div class="collab-albums">
+                      ${(c.shared_albums || [])
+                        .map((al) => {
+                          const yr = al.original_year || al.spotify_year || '';
+                          const relInfo = al.is_album_collab
+                            ? 'Álbum conjunto'
+                            : al.shared_tracks
+                              ? `${al.shared_tracks} ${al.shared_tracks === 1 ? 'faixa em comum' : 'faixas em comum'}`
+                              : '';
+                          return `
+                        <div class="collab-album-row" onclick="navigate('album/${al.id}')">
+                          ${al.cover_url ? `<img class="collab-album-thumb" src="${esc(al.cover_url)}" alt="" />` : `<div class="collab-album-thumb"></div>`}
+                          <div class="collab-album-meta">
+                            <div class="collab-album-title">${esc(al.title)}</div>
+                            <div class="collab-album-sub">${[yr, al.primary_type, relInfo].filter(Boolean).map(esc).join(' · ')}</div>
+                          </div>
+                        </div>`;
+                        })
+                        .join('')}
+                      <div style="padding:4px 6px 0;">
+                        <button class="btn btn-ghost btn-sm" style="padding:3px 8px; font-size:11px;" onclick="navigate('artist/${c.id}')">Abrir página de ${esc(c.name)} →</button>
+                      </div>
+                    </div>
                   </div>`
                   )
                   .join('')}
               </div></div>`
             : ''
         }
+        <div class="panel-box" id="creditedOnBox">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+            <h3 style="margin:0;">Creditado em Outros Álbuns ${(ar.credited_on || []).length ? `(${ar.credited_on.length})` : ''}</h3>
+            <button class="btn btn-ghost btn-sm" id="btnExtCredits" onclick="loadExternalArtistCredits(${ar.id})">Buscar fora da biblioteca</button>
+          </div>
+          ${
+            (ar.credited_on || []).length
+              ? `<div class="credit-list">
+                  ${ar.credited_on
+                    .map(
+                      (c, idx) => `
+                    <div class="collab-group" id="credGroup_${idx}">
+                      <div class="credit-item" onclick="toggleCredAlbums(${idx})">
+                        <span>
+                          <a class="collab-artist-link" href="#artist/${c.id}" onclick="event.stopPropagation(); navigate('artist/${c.id}'); return false;"><strong>${esc(c.name)}</strong></a>
+                          ${c.country ? `<span style="color:var(--text-muted)">(${esc(c.country)})</span>` : ''}
+                        </span>
+                        <span class="credit-role">${c.album_count} ${c.album_count === 1 ? 'disco' : 'discos'} · ${esc(c.roles_summary || c.sample_album || '')}<span class="collab-chevron">▸</span></span>
+                      </div>
+                      <div class="collab-albums">
+                        ${(c.shared_albums || [])
+                          .map((al) => {
+                            const yr = al.original_year || al.spotify_year || '';
+                            return `
+                          <div class="collab-album-row" onclick="navigate('album/${al.id}')">
+                            ${al.cover_url ? `<img class="collab-album-thumb" src="${esc(al.cover_url)}" alt="" />` : `<div class="collab-album-thumb"></div>`}
+                            <div class="collab-album-meta">
+                              <div class="collab-album-title">${esc(al.title)}</div>
+                              <div class="collab-album-sub">${[yr, al.roles].filter(Boolean).map(esc).join(' · ')}</div>
+                            </div>
+                          </div>`;
+                          })
+                          .join('')}
+                        <div style="padding:4px 6px 0;">
+                          <button class="btn btn-ghost btn-sm" style="padding:3px 8px; font-size:11px;" onclick="navigate('artist/${c.id}')">Abrir página de ${esc(c.name)} →</button>
+                        </div>
+                      </div>
+                    </div>`
+                    )
+                    .join('')}
+                </div>`
+              : `<div class="section-sub">Nenhum crédito encontrado nos álbuns da sua biblioteca local.</div>`
+          }
+          <div id="externalCreditsList" style="margin-top:10px;"></div>
+        </div>
         ${
           members.length
             ? `<div class="panel-box"><h3>Membros (${members.length})</h3><div class="credit-list">
@@ -207,6 +316,60 @@ async function loadSimilarArtists(artistId) {
   }
 }
 
+function toggleCollabAlbums(idx) {
+  const el = document.getElementById(`collabGroup_${idx}`);
+  if (el) el.classList.toggle('open');
+}
+
+function toggleCredAlbums(idx) {
+  const el = document.getElementById(`credGroup_${idx}`);
+  if (el) el.classList.toggle('open');
+}
+
+async function loadExternalArtistCredits(artistId) {
+  const out = document.getElementById('externalCreditsList');
+  const btn = document.getElementById('btnExtCredits');
+  if (!out) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Buscando (Discogs → Spotify)...';
+  }
+  out.innerHTML = `<div class="section-sub">Consultando participações no Discogs e verificando disponibilidade no Spotify...</div>`;
+  try {
+    const res = await api(`/api/artists/${artistId}/external-credits`, { method: 'POST' });
+    const items = res.items || [];
+    if (!items.length) {
+      out.innerHTML = `<div class="section-sub">Nenhuma participação adicional encontrada no Spotify via Discogs.</div>`;
+    } else {
+      out.innerHTML = `
+        <div class="section-sub" style="margin-bottom:6px; font-weight:700;">Fora da biblioteca — verificados no Spotify (${items.length}):</div>
+        <div class="credit-list">
+          ${items
+            .map(
+              (al) => `
+            <div class="collab-album-row" onclick="openExternalAlbum('${escJs(al.spotify_album_id)}')" style="background:rgba(255,255,255,0.03);">
+              ${al.cover_url ? `<img class="collab-album-thumb" src="${esc(al.cover_url)}" alt="" />` : `<div class="collab-album-thumb"></div>`}
+              <div class="collab-album-meta">
+                <div class="collab-album-title">${esc(al.title)} <span style="color:var(--text-muted); font-weight:400;">— ${esc(al.artist_name)}</span></div>
+                <div class="collab-album-sub">${[al.year || '', al.role || ''].filter(Boolean).map(esc).join(' · ')}</div>
+              </div>
+              <span class="credit-role" style="color:var(--accent)">Abrir ↗</span>
+            </div>`
+            )
+            .join('')}
+        </div>
+      `;
+    }
+  } catch (err) {
+    out.innerHTML = `<div class="section-sub">Erro ao buscar participações: ${esc(err.message)}</div>`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '↻ Atualizar fora da biblioteca';
+    }
+  }
+}
+
 async function openRelatedArtist(name, mbid, discogsId) {
   showToast(`Abrindo ${name}...`);
   try {
@@ -264,8 +427,11 @@ async function submitManualMatch(entityType, entityId) {
     closeSmartPlaylistModal();
     showToast('Match atualizado e re-enriquecido!');
     const content = document.getElementById('appContent');
-    if (entityType === 'artist' && res.artist) renderArtistMarkup(content, res.artist, false);
-    else if (entityType === 'album' && res.album) renderAlbumMarkup(content, res.album, false);
+    if (entityType === 'artist' && res.artist && _isStillOnDetailRoute('artist', entityId)) {
+      renderArtistMarkup(content, res.artist, false);
+    } else if (entityType === 'album' && res.album && _isStillOnDetailRoute('album', entityId)) {
+      renderAlbumMarkup(content, res.album, false);
+    }
   } catch (err) {
     showToast(err.message);
     btn.disabled = false;
@@ -276,15 +442,19 @@ async function submitManualMatch(entityType, entityId) {
 async function loadFullDiscography(artistId) {
   showToast('Carregando discografia completa no Spotify...');
   const ar = await api(`/api/artists/${artistId}/discography`, { method: 'POST' });
-  renderArtistMarkup(document.getElementById('appContent'), ar, false);
-  showToast('Discografia atualizada!');
+  if (_isStillOnDetailRoute('artist', artistId)) {
+    renderArtistMarkup(document.getElementById('appContent'), ar, false);
+  }
+  showToast(ar && ar.name ? `Discografia de ${ar.name} atualizada!` : 'Discografia atualizada!');
 }
 
 async function reEnrichArtist(artistId) {
   showToast('Enriquecendo artista no MusicBrainz e Discogs...');
   const ar = await api(`/api/artists/${artistId}/enrich`, { method: 'POST' });
-  renderArtistMarkup(document.getElementById('appContent'), ar, false);
-  showToast('Artista atualizado!');
+  if (_isStillOnDetailRoute('artist', artistId)) {
+    renderArtistMarkup(document.getElementById('appContent'), ar, false);
+  }
+  showToast(ar && ar.name ? `${ar.name} atualizado!` : 'Artista atualizado!');
 }
 
 // ------------------------------------------------------------------
@@ -293,11 +463,13 @@ async function reEnrichArtist(artistId) {
 async function renderAlbumDetail(container, albumId) {
   container.innerHTML = `<div class="loading-state">Carregando álbum...</div>`;
   let al = await api(`/api/albums/${albumId}`);
+  if (!_isStillOnDetailRoute('album', albumId)) return;
   if (!al.tracks.length || !al.enriched_mb || !al.enriched_dg) {
     renderAlbumMarkup(container, al, true);
     try {
       al = await api(`/api/albums/${albumId}/enrich`, { method: 'POST' });
     } catch {}
+    if (!_isStillOnDetailRoute('album', albumId)) return;
   }
   renderAlbumMarkup(container, al, false);
 }
@@ -333,9 +505,22 @@ function renderAlbumMarkup(container, al, enriching) {
           ${al.duration_ms ? `<span>• ${fmtAlbumDur(al.duration_ms)}</span>` : ''}
         </div>
         <div class="card-tags" style="margin-top:4px;">
-          ${(al.genres || []).map((g) => `<span class="tag-pill tag-genre" onclick="jumpToTagFilter('genres','${escJs(g)}')">${esc(g)}</span>`).join('')}
-          ${(al.styles || []).map((s) => `<span class="tag-pill tag-style" onclick="jumpToTagFilter('styles','${escJs(s)}')">${esc(s)}</span>`).join('')}
-          ${(al.mb_tags || []).map((t) => `<span class="tag-pill tag-mb" onclick="jumpToTagFilter('mb_tags','${escJs(t)}')">${esc(t)}</span>`).join('')}
+          ${(() => {
+            const seen = new Set();
+            const pills = [];
+            const add = (list, cls, filterKey) => {
+              (list || []).forEach((val) => {
+                const k = String(val || '').trim().toLowerCase();
+                if (!k || seen.has(k)) return;
+                seen.add(k);
+                pills.push(`<span class="tag-pill ${cls}" onclick="jumpToTagFilter('${filterKey}','${escJs(val)}')">${esc(val)}</span>`);
+              });
+            };
+            add(al.genres, 'tag-genre', 'genres');
+            add(al.styles, 'tag-style', 'styles');
+            add(al.mb_tags, 'tag-mb', 'mb_tags');
+            return pills.join('');
+          })()}
         </div>
         <div class="hero-actions">
           ${al.spotify_url ? `<a class="btn btn-primary btn-sm" href="${esc(al.spotify_url)}" target="_blank">▶ Ouvir no Spotify</a>` : ''}
@@ -452,8 +637,10 @@ function renderAlbumMarkup(container, al, enriching) {
 async function reEnrichAlbum(albumId) {
   showToast('Enriquecendo álbum no MusicBrainz e Discogs...');
   const al = await api(`/api/albums/${albumId}/enrich`, { method: 'POST' });
-  renderAlbumMarkup(document.getElementById('appContent'), al, false);
-  showToast('Álbum atualizado!');
+  if (_isStillOnDetailRoute('album', albumId)) {
+    renderAlbumMarkup(document.getElementById('appContent'), al, false);
+  }
+  showToast(al && al.title ? `Álbum "${al.title}" atualizado!` : 'Álbum atualizado!');
 }
 
 // ------------------------------------------------------------------
@@ -462,11 +649,13 @@ async function reEnrichAlbum(albumId) {
 async function renderTrackDetail(container, trackId) {
   container.innerHTML = `<div class="loading-state">Carregando faixa...</div>`;
   let tr = await api(`/api/tracks/${trackId}`);
+  if (!_isStillOnDetailRoute('track', trackId)) return;
   if (!tr.enriched_mb) {
     renderTrackMarkup(container, tr, true);
     try {
       tr = await api(`/api/tracks/${trackId}/enrich`, { method: 'POST' });
     } catch {}
+    if (!_isStillOnDetailRoute('track', trackId)) return;
   }
   renderTrackMarkup(container, tr, false);
 }
@@ -499,10 +688,11 @@ function renderTrackMarkup(container, tr, enriching) {
         </div>
         <div class="card-tags">
           ${(tr.tags || []).map((t) => `<span class="tag-pill tag-mb">${esc(t.name)}</span>`).join('')}
+          ${(tr.inherited_tags || []).map((t) => `<span class="tag-pill ${t.source === 'spotify_genre' ? 'tag-genre' : 'tag-style'}" onclick="jumpToTagFilter('${t.source === 'album' ? 'styles' : 'mb_tags'}','${escJs(t.name)}')">${esc(t.name)}</span>`).join('')}
         </div>
         <div class="hero-actions">
           ${tr.spotify_url ? `<a class="btn btn-primary btn-sm" href="${esc(tr.spotify_url)}" target="_blank">▶ Ouvir no Spotify</a>` : ''}
-          ${tr.work ? `<button class="btn btn-secondary btn-sm" onclick="fetchSpotifyCovers(${tr.id})">Buscar outros covers no Spotify</button>` : ''}
+          <button class="btn btn-secondary btn-sm" onclick="fetchSpotifyCovers(${tr.id})">Buscar outros covers no Spotify</button>
           ${
             window._currentTrackVersionIds.length > 1
               ? `<button class="btn btn-ghost btn-sm" onclick="openSmartPlaylistModal('explicit_tracks', null, 'Versões: ${escJs(tr.title)}', window._currentTrackVersionIds)">+ Playlist de versões (${window._currentTrackVersionIds.length})</button>`
@@ -563,7 +753,7 @@ function renderTrackMarkup(container, tr, enriching) {
                   .map(
                     (c) => `
                   <div class="credit-item" onclick="window.open('${escJs(c.spotify_url)}','_blank')">
-                    <span><strong>${esc(c.artist_name)}</strong> — ${esc(c.title)} <span style="color:var(--text-muted)">(${esc(c.spotify_album_name || '')})</span></span>
+                    <span><strong>${esc(c.artist_name)}</strong> — ${esc(c.title)} <span style="color:var(--text-muted)">(${esc(c.spotify_album_name || '')})</span> <span class="tag-pill ${c.match_source === 'work' ? 'tag-mb' : 'tag-meta'}" style="margin-left:4px;">${c.match_source === 'work' ? 'Obra MB' : 'Mesmo título'}</span></span>
                     <span class="credit-role" style="color:var(--accent)">Abrir no Spotify ↗</span>
                   </div>`
                   )
@@ -613,7 +803,9 @@ function renderTrackMarkup(container, tr, enriching) {
 async function fetchSpotifyCovers(trackId) {
   showToast('Verificando covers da mesma obra no Spotify...');
   const tr = await api(`/api/tracks/${trackId}/covers`, { method: 'POST' });
-  renderTrackMarkup(document.getElementById('appContent'), tr, false);
+  if (_isStillOnDetailRoute('track', trackId)) {
+    renderTrackMarkup(document.getElementById('appContent'), tr, false);
+  }
   showToast('Busca de covers concluída!');
 }
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BibSort — Biblioteca Musical Inteligente</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
 </head>
 <body>
   <div class="app-shell">
@@ -20,6 +20,19 @@
           <div class="brand-title">BibSort</div>
           <div class="brand-sub">Spotify • MB • Discogs</div>
         </div>
+      </div>
+
+      <!-- Compact Library Stats -->
+      <div class="sidebar-stats-card" id="sidebarStatsCard" data-about="topbar:stats">
+        <button type="button" class="sidebar-stat-item" onclick="navigate('explore')" title="Abrir catálogo de álbuns">
+          <strong id="statAlbums">0</strong>
+          <span>álbuns</span>
+        </button>
+        <div class="sidebar-stat-sep"></div>
+        <button type="button" class="sidebar-stat-item" onclick="navigate('artists')" title="Abrir catálogo de artistas">
+          <strong id="statArtists">0</strong>
+          <span>artistas</span>
+        </button>
       </div>
 
       <nav class="nav-list">
@@ -65,38 +78,20 @@
           </span>
           Panorama
         </button>
-        <button class="nav-item" data-route="settings" onclick="navigate('settings')">
-          <span class="nav-ico">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          </span>
-          Credenciais
-        </button>
       </nav>
 
       <div class="sidebar-spacer"></div>
 
-      <!-- Sync Status Widget -->
-      <div class="sync-card" id="syncCard">
-        <div class="sync-header" style="cursor:pointer;" onclick="navigate('sync')" title="Abrir painel de acompanhamento ao vivo">
-          <span class="sync-title">Sincronização ↗</span>
-          <span class="sync-badge" id="syncBadge">Idle</span>
+      <!-- Live Inspector Widget (Bottom-Left, visible only when Modo Sobre is active) -->
+      <div class="live-inspector-card hidden" id="liveInspectorCard" data-about="inspector:live">
+        <div class="live-insp-head">
+          <div class="live-insp-title-wrap">
+            <span class="live-insp-dot" id="liveInspDot"></span>
+            <span class="live-insp-title">Inspeção ao Vivo</span>
+          </div>
         </div>
-        <div class="sync-stats" id="syncStats" style="cursor:pointer;" onclick="navigate('sync')">
-          <div><strong id="statAlbums">0</strong> álbuns</div>
-          <div><strong id="statArtists">0</strong> artistas</div>
-        </div>
-        <div class="sync-enrich-meta" id="syncEnrichMeta" style="cursor:pointer;" onclick="navigate('sync')">
-          MB: 0% • Discogs: 0%
-        </div>
-        <div class="progress-track" style="cursor:pointer;" onclick="navigate('sync')">
-          <div class="progress-fill" id="syncProgressFill" style="width: 0%"></div>
-        </div>
-        <div class="sync-msg" id="syncMsg">Pronto para sincronizar</div>
-        <div class="sync-actions">
-          <button class="btn btn-primary btn-sm" id="btnSyncAll" onclick="startSync('all')">Tudo</button>
-          <button class="btn btn-secondary btn-sm" id="btnSyncEnrich" onclick="startSync('enrich')" title="Enriquecer base atual no MusicBrainz e Discogs sem sincronizar o Spotify antes">MB/DG</button>
-          <button class="btn btn-ghost btn-sm" id="btnSyncSp" onclick="startSync('spotify')" title="Importar apenas a biblioteca do Spotify (rápido)">Spotify</button>
-          <button class="btn btn-danger btn-sm hidden" id="btnSyncStop" onclick="stopSync()">Pausar</button>
+        <div class="live-insp-body" id="liveInspectorBody">
+          <div class="live-insp-empty">Aguardando atividade...</div>
         </div>
       </div>
     </aside>
@@ -121,7 +116,47 @@
           <button type="submit" class="btn btn-ghost btn-xs">Buscar</button>
         </form>
         <div class="topbar-right">
-          <span class="pill-info" id="topStatsPill">Carregando...</span>
+          <button type="button" class="btn btn-ghost btn-xs about-toggle-btn" id="btnAboutMode" onclick="toggleAboutMode()" aria-pressed="false" title="Ativar/desativar Modo Sobre (inspetor funcional ao passar o mouse)">
+            <span>?</span> Sobre
+          </button>
+          <div class="config-menu-wrap" id="configMenuWrap">
+            <button type="button" class="icon-btn config-gear-btn" id="btnConfigMenu" onclick="toggleConfigMenu(event)" aria-expanded="false" aria-haspopup="true" title="Configurações: Credenciais e Sincronização" data-about="topbar:config">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span class="config-sync-dot hidden" id="configSyncDot" title="Sincronização em andamento"></span>
+            </button>
+            <div class="config-dropdown hidden" id="configDropdown">
+              <button type="button" class="config-menu-item" data-route="settings" data-about="nav:settings" onclick="closeConfigMenu(); navigate('settings')">
+                <span class="config-item-ico">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                </span>
+                <div class="config-item-text">
+                  <div class="config-item-title">Credenciais & Conexões</div>
+                  <div class="config-item-sub">Spotify OAuth, Discogs e MusicBrainz</div>
+                </div>
+                <span class="config-item-arrow">›</span>
+              </button>
+              <div class="config-menu-divider"></div>
+              <div class="sync-card config-sync-card" id="syncCard" data-about="sync:card">
+                <div class="sync-header" style="cursor:pointer;" onclick="closeConfigMenu(); navigate('sync')" title="Abrir painel de acompanhamento ao vivo">
+                  <span class="sync-title">Sincronização ↗</span>
+                  <span class="sync-badge" id="syncBadge">Idle</span>
+                </div>
+                <div class="sync-enrich-meta" id="syncEnrichMeta" style="cursor:pointer;" onclick="closeConfigMenu(); navigate('sync')">
+                  MB: 0% • Discogs: 0%
+                </div>
+                <div class="progress-track" style="cursor:pointer;" onclick="closeConfigMenu(); navigate('sync')">
+                  <div class="progress-fill" id="syncProgressFill" style="width: 0%"></div>
+                </div>
+                <div class="sync-msg" id="syncMsg">Pronto para sincronizar</div>
+                <div class="sync-actions">
+                  <button class="btn btn-primary btn-sm" id="btnSyncAll" data-about="sync:all" onclick="startSync('all')">Tudo</button>
+                  <button class="btn btn-secondary btn-sm" id="btnSyncEnrich" data-about="sync:enrich" onclick="startSync('enrich')" title="Enriquecer base atual no MusicBrainz e Discogs sem sincronizar o Spotify antes">MB/DG</button>
+                  <button class="btn btn-ghost btn-sm" id="btnSyncSp" data-about="sync:sp" onclick="startSync('spotify')" title="Importar apenas a biblioteca do Spotify (rápido)">Spotify</button>
+                  <button class="btn btn-danger btn-sm hidden" id="btnSyncStop" data-about="sync:stop" onclick="stopSync()">Pausar</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -135,14 +170,15 @@
     <div class="modal-dialog" id="playlistModalBody"></div>
   </div>
   <div class="toast hidden" id="toast"></div>
-  <script src="/static/core.js"></script>
-  <script src="/static/catalog.js"></script>
-  <script src="/static/details.js"></script>
-  <script src="/static/directories.js"></script>
-  <script src="/static/hygiene.js"></script>
-  <script src="/static/playlists.js"></script>
-  <script src="/static/insights.js"></script>
-  <script src="/static/settings.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/core.js?v=5"></script>
+  <script src="/static/catalog.js?v=5"></script>
+  <script src="/static/details.js?v=6"></script>
+  <script src="/static/directories.js?v=5"></script>
+  <script src="/static/hygiene.js?v=5"></script>
+  <script src="/static/playlists.js?v=5"></script>
+  <script src="/static/insights.js?v=5"></script>
+  <script src="/static/settings.js?v=5"></script>
+  <script src="/static/about_mode.js?v=13"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

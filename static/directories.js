@@ -262,20 +262,215 @@ async function renderLabelDetail(container, labelId) {
   `;
 }
 
+function buildPeopleQuery() {
+  const f = state.peopleFilters;
+  const p = new URLSearchParams();
+  if (f.q) p.set('q', f.q);
+  if (f.role_category) p.set('category', f.role_category);
+  if (f.role) p.set('role', f.role);
+  if (f.genres.length) p.set('genres', f.genres.join(','));
+  if (f.styles.length) p.set('styles', f.styles.join(','));
+  if (f.mb_tags.length) p.set('mb_tags', f.mb_tags.join(','));
+  if (f.tag_mode && f.tag_mode !== 'OR') p.set('tag_mode', f.tag_mode);
+  if (f.year_min) p.set('year_min', f.year_min);
+  if (f.year_max) p.set('year_max', f.year_max);
+  if (f.min_credits) p.set('min_credits', f.min_credits);
+  p.set('sort', f.sort || 'credits_desc');
+  p.set('limit', String(f.limit || 120));
+  p.set('offset', String(f.offset || 0));
+  return p.toString();
+}
+
+function updatePeopleFilter(key, val) {
+  state.peopleFilters[key] = val;
+  state.peopleFilters.offset = 0;
+  renderCurrentRoute();
+}
+
+function togglePeopleFilterArray(key, val) {
+  if (!val) return;
+  const arr = state.peopleFilters[key];
+  const idx = arr.indexOf(val);
+  if (idx >= 0) arr.splice(idx, 1);
+  else arr.push(val);
+  state.peopleFilters.offset = 0;
+  renderCurrentRoute();
+}
+
+function setPeopleDecade(decade) {
+  const f = state.peopleFilters;
+  const minS = String(decade);
+  const maxS = String(decade + 9);
+  if (String(f.year_min) === minS && String(f.year_max) === maxS) {
+    f.year_min = '';
+    f.year_max = '';
+  } else {
+    f.year_min = minS;
+    f.year_max = maxS;
+  }
+  f.offset = 0;
+  renderCurrentRoute();
+}
+
+function resetPeopleFilters() {
+  state.peopleFilters = {
+    q: '',
+    role_category: '',
+    role: '',
+    genres: [],
+    styles: [],
+    mb_tags: [],
+    tag_mode: 'OR',
+    year_min: '',
+    year_max: '',
+    min_credits: '',
+    sort: 'credits_desc',
+    offset: 0,
+    limit: 120,
+  };
+  renderCurrentRoute();
+}
+
+function goToPeoplePage(pageNum) {
+  const f = state.peopleFilters;
+  const limit = f.limit || 120;
+  const p = Math.max(1, Number(pageNum) || 1);
+  f.offset = (p - 1) * limit;
+  renderCurrentRoute();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 async function renderPeople(container) {
-  const q = window._peopleSearch || '';
-  const cat = window._peopleCat || '';
-  const data = await api(`/api/people?q=${encodeURIComponent(q)}&category=${encodeURIComponent(cat)}&limit=120`);
+  if (!state.facets) state.facets = await api('/api/facets');
+  const facets = state.facets;
+  const f = state.peopleFilters;
+  const data = await api(`/api/people?${buildPeopleQuery()}`);
   const cats = ['', 'Production', 'Engineering', 'Composition', 'Musician', 'Artwork', 'Studio'];
+  const decades = [1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020];
+  const limit = f.limit || 120;
+  const currentPage = Math.floor((f.offset || 0) / limit) + 1;
+  const totalPages = Math.max(1, Math.ceil((data.total || 0) / limit));
+  const startIdx = data.total ? (f.offset || 0) + 1 : 0;
+  const endIdx = Math.min((f.offset || 0) + data.items.length, data.total || 0);
+
+  const chips = [];
+  if (f.role_category) chips.push(`<span class="chip active" onclick="updatePeopleFilter('role_category','')">Categoria: ${esc(f.role_category)} ×</span>`);
+  if (f.role) chips.push(`<span class="chip active" onclick="updatePeopleFilter('role','')">Função: ${esc(f.role)} ×</span>`);
+  f.genres.forEach((g) => chips.push(`<span class="chip active" onclick="togglePeopleFilterArray('genres','${escJs(g)}')">Gênero: ${esc(g)} ×</span>`));
+  f.styles.forEach((s) => chips.push(`<span class="chip active" onclick="togglePeopleFilterArray('styles','${escJs(s)}')">Estilo: ${esc(s)} ×</span>`));
+  f.mb_tags.forEach((t) => chips.push(`<span class="chip active" onclick="togglePeopleFilterArray('mb_tags','${escJs(t)}')">Tag: ${esc(t)} ×</span>`));
+  if (f.min_credits) chips.push(`<span class="chip active" onclick="updatePeopleFilter('min_credits','')">Mín. ${esc(f.min_credits)} créditos ×</span>`);
+
   container.innerHTML = `
     <div class="section-head" style="margin-top:0">
-      <h2>Pessoas, Produtores & Estúdios <span class="section-sub">(${data.total})</span></h2>
-      <input type="text" value="${esc(q)}" placeholder="Filtrar nome..." style="background:var(--bg-input);border:1px solid var(--border);color:#fff;padding:7px 12px;border-radius:999px;"
-        onchange="window._peopleSearch=this.value; renderCurrentRoute()" />
+      <div>
+        <h2>Pessoas, Produtores & Estúdios <span class="section-sub">(${data.total})</span></h2>
+        <div class="section-sub">Filtre por categoria, função/instrumento, gêneros/estilos dos álbuns creditados, época e volume de créditos.</div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button class="btn btn-ghost btn-sm" onclick="resetPeopleFilters()">Limpar filtros</button>
+      </div>
     </div>
-    <div class="chip-bar" style="margin-bottom:16px;">
-      ${cats.map((c) => `<span class="chip ${cat === c ? 'active' : ''}" onclick="window._peopleCat='${c}'; renderCurrentRoute()">${c || 'Todos'}</span>`).join('')}
+
+    <div class="filter-panel">
+      <div class="filter-row">
+        <div class="filter-group" style="flex:1.4;">
+          <label>Nome</label>
+          <input type="text" value="${esc(f.q)}" placeholder="Ex: Brian Eno, Rudy Van Gelder..."
+            onchange="updatePeopleFilter('q', this.value)" />
+        </div>
+        <div class="filter-group" style="flex:1.1;">
+          <label>Função / Instrumento</label>
+          <input type="text" value="${esc(f.role)}" placeholder="Ex: producer, guitar, mastering..."
+            onchange="updatePeopleFilter('role', this.value)" />
+        </div>
+        <div class="filter-group">
+          <label>Categoria</label>
+          <select onchange="updatePeopleFilter('role_category', this.value)">
+            ${cats.map((c) => `<option value="${esc(c)}" ${f.role_category === c ? 'selected' : ''}>${c || 'Todas'}</option>`).join('')}
+          </select>
+        </div>
+        <div class="filter-group" style="min-width:95px;">
+          <label>Ano Mín.</label>
+          <input type="number" value="${esc(f.year_min)}" placeholder="${facets.year_range?.min_year || 1950}"
+            onchange="updatePeopleFilter('year_min', this.value)" />
+        </div>
+        <div class="filter-group" style="min-width:95px;">
+          <label>Ano Máx.</label>
+          <input type="number" value="${esc(f.year_max)}" placeholder="${facets.year_range?.max_year || 2026}"
+            onchange="updatePeopleFilter('year_max', this.value)" />
+        </div>
+        <div class="filter-group" style="min-width:115px;">
+          <label>Mín. Créditos</label>
+          <select onchange="updatePeopleFilter('min_credits', this.value)">
+            <option value="" ${!f.min_credits ? 'selected' : ''}>Qualquer</option>
+            <option value="2" ${String(f.min_credits) === '2' ? 'selected' : ''}>2+ créditos</option>
+            <option value="3" ${String(f.min_credits) === '3' ? 'selected' : ''}>3+ créditos</option>
+            <option value="5" ${String(f.min_credits) === '5' ? 'selected' : ''}>5+ créditos</option>
+            <option value="10" ${String(f.min_credits) === '10' ? 'selected' : ''}>10+ créditos</option>
+          </select>
+        </div>
+        <div class="filter-group">
+          <label>Ordenar por</label>
+          <select onchange="updatePeopleFilter('sort', this.value)">
+            <option value="credits_desc" ${f.sort === 'credits_desc' ? 'selected' : ''}>Mais créditos</option>
+            <option value="credits_asc" ${f.sort === 'credits_asc' ? 'selected' : ''}>Menos créditos</option>
+            <option value="name_asc" ${f.sort === 'name_asc' ? 'selected' : ''}>Nome (A–Z)</option>
+            <option value="year_desc" ${f.sort === 'year_desc' ? 'selected' : ''}>Mais recentes</option>
+            <option value="year_asc" ${f.sort === 'year_asc' ? 'selected' : ''}>Mais antigos</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="filter-row">
+        <div class="filter-group">
+          <label>Gênero (Discogs)</label>
+          <select onchange="togglePeopleFilterArray('genres', this.value); this.value=''">
+            <option value="">+ Selecionar gênero...</option>
+            ${(facets.genres || []).map((g) => `<option value="${esc(g.name)}">${esc(g.name)} (${g.count})</option>`).join('')}
+          </select>
+        </div>
+        <div class="filter-group">
+          <label>Estilo (Discogs)</label>
+          <select onchange="togglePeopleFilterArray('styles', this.value); this.value=''">
+            <option value="">+ Selecionar estilo...</option>
+            ${(facets.styles || []).map((s) => `<option value="${esc(s.name)}">${esc(s.name)} (${s.count})</option>`).join('')}
+          </select>
+        </div>
+        <div class="filter-group">
+          <label>Tag (MusicBrainz)</label>
+          <select onchange="togglePeopleFilterArray('mb_tags', this.value); this.value=''">
+            <option value="">+ Selecionar tag...</option>
+            ${(facets.mb_tags || []).map((t) => `<option value="${esc(t.name)}">${esc(t.name)} (${t.count})</option>`).join('')}
+          </select>
+        </div>
+        <div class="filter-group" style="min-width:105px;">
+          <label>Lógica Tags</label>
+          <select onchange="updatePeopleFilter('tag_mode', this.value)">
+            <option value="OR" ${f.tag_mode === 'OR' ? 'selected' : ''}>Qualquer (OU)</option>
+            <option value="AND" ${f.tag_mode === 'AND' ? 'selected' : ''}>Todos (E)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="chip-bar">
+        <span style="font-size:11px; color:var(--text-muted); font-weight:700; margin-right:4px;">CATEGORIAS:</span>
+        ${cats.map((c) => `<span class="chip ${f.role_category === c ? 'active' : ''}" onclick="updatePeopleFilter('role_category','${escJs(c)}')">${c || 'Todos'}</span>`).join('')}
+      </div>
+
+      <div class="chip-bar">
+        <span style="font-size:11px; color:var(--text-muted); font-weight:700; margin-right:4px;">DÉCADAS:</span>
+        ${decades
+          .map((d) => {
+            const active = String(f.year_min) === String(d) && String(f.year_max) === String(d + 9);
+            return `<span class="chip ${active ? 'active' : ''}" onclick="setPeopleDecade(${d})">${d}s</span>`;
+          })
+          .join('')}
+      </div>
+
+      ${chips.length ? `<div class="chip-bar" style="padding-top:6px; border-top:1px solid var(--border);">${chips.join('')}</div>` : ''}
     </div>
+
     ${
       data.items.length
         ? `<div class="list-grid">${data.items
@@ -285,18 +480,42 @@ async function renderPeople(container) {
                 .map((s) => s.trim())
                 .filter(Boolean)
                 .join(' · ');
+              const yearSpan =
+                p.min_year && p.max_year
+                  ? p.min_year === p.max_year
+                    ? `${p.min_year}`
+                    : `${p.min_year}–${p.max_year}`
+                  : '';
+              const subStr = [catsFormatted, yearSpan].filter(Boolean).join(' · ');
               return `
             <div class="list-card" onclick="navigate('person/${p.id}')">
               <div class="list-card-main">
                 <div class="list-card-title" title="${esc(p.name)}">${esc(p.name)}</div>
-                <div class="list-card-sub" title="${esc(catsFormatted)}">${esc(catsFormatted)}</div>
+                <div class="list-card-sub" title="${esc(subStr)}">${esc(subStr)}</div>
               </div>
               <span class="tag-pill tag-meta">${p.credit_count} ${p.credit_count === 1 ? 'crédito' : 'créditos'}</span>
             </div>`;
             })
             .join('')}</div>`
-        : `<div class="empty-state">Os créditos aparecem conforme os álbuns são enriquecidos no Discogs e MusicBrainz.</div>`
+        : `<div class="empty-state">Nenhuma pessoa encontrada com os filtros ativos.</div>`
     }
+
+    <div class="section-head">
+      <div class="section-sub">Mostrando ${startIdx}–${endIdx} de ${data.total} pessoas (Página ${currentPage} de ${totalPages})</div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        ${f.offset > 0 ? `<button class="btn btn-secondary btn-sm" onclick="goToPeoplePage(${currentPage - 1})">← Anterior</button>` : ''}
+        ${
+          totalPages > 1
+            ? `<select class="inline-select" aria-label="Ir para página" onchange="goToPeoplePage(this.value)">
+                ${Array.from({ length: totalPages }, (_, i) => i + 1)
+                  .map((p) => `<option value="${p}" ${p === currentPage ? 'selected' : ''}>Pág. ${p}</option>`)
+                  .join('')}
+              </select>`
+            : ''
+        }
+        ${f.offset + limit < data.total ? `<button class="btn btn-secondary btn-sm" onclick="goToPeoplePage(${currentPage + 1})">Próxima →</button>` : ''}
+      </div>
+    </div>
   `;
 }
 
@@ -310,7 +529,8 @@ async function renderPersonDetail(container, personId) {
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <button class="btn btn-primary btn-sm" onclick="openSmartPlaylistModal('person', ${p.id}, 'Créditos: ${escJs(p.name)}')">+ Criar Playlist</button>
-        <button class="btn btn-secondary btn-sm" onclick="navigate('search/${encodeURIComponent(p.name)}')">Buscar como Artista no Spotify</button>
+        <button class="btn btn-secondary btn-sm" onclick="openRelatedArtist('${escJs(p.name)}', '${escJs(p.mbid || '')}', ${p.discogs_id || 'null'})">Abrir Página de Artista</button>
+        <button class="btn btn-ghost btn-sm" onclick="navigate('search/${encodeURIComponent(p.name)}')">Buscar no Spotify</button>
       </div>
     </div>
     ${

@@ -476,6 +476,21 @@ class SyncEngine:
             if not row or (row["enriched_mb"] and not force):
                 return
             artist = dict(row)
+            has_sp_genres = conn.execute(
+                "SELECT 1 FROM tags_genres WHERE entity_type='artist' AND entity_id=? AND source='spotify_genre' LIMIT 1",
+                (artist_id,),
+            ).fetchone()
+
+        if artist.get("spotify_id") and not has_sp_genres:
+            try:
+                sp_art = await self.spotify.get_artist(artist["spotify_id"])
+                if sp_art and sp_art.get("genres"):
+                    with self.db.session() as conn:
+                        for g in sp_art["genres"]:
+                            if isinstance(g, str) and g.strip():
+                                self.db.add_tag(conn, "artist", artist_id, "spotify_genre", g.strip(), 1)
+            except Exception:
+                pass
 
         mbid = artist.get("mbid")
         if not mbid and artist.get("spotify_url"):
@@ -669,6 +684,23 @@ class SyncEngine:
                     VALUES (?, ?, ?, ?, 'member_of', ?, 'discogs')
                     """,
                     (artist_id, t_row["id"] if t_row else None, g_name, g.get("id"), 1 if g.get("active") else 0),
+                )
+
+            for al_item in data.get("aliases") or []:
+                a_name = clean_discogs_name(al_item.get("name") or "")
+                if not a_name or normalize_text(a_name) == normalize_text(artist["name"]):
+                    continue
+                t_row = conn.execute(
+                    "SELECT id FROM artists WHERE discogs_id=? OR name_norm=?",
+                    (al_item.get("id"), normalize_text(a_name)),
+                ).fetchone()
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO artist_relations
+                    (source_artist_id, target_artist_id, target_name, target_discogs_id, relation_type, active, source)
+                    VALUES (?, ?, ?, ?, 'alias', 1, 'discogs')
+                    """,
+                    (artist_id, t_row["id"] if t_row else None, a_name, al_item.get("id")),
                 )
 
             conn.execute(
@@ -1038,31 +1070,41 @@ class SyncEngine:
             sp_tr = await self.spotify.get_track(tr["spotify_id"])
             isrc = ((sp_tr or {}).get("external_ids") or {}).get("isrc")
 
+        # Bug note (2026-11): Track enrichment runs interactively under MB's global 1 req/s lock.
+        # Previously, checking up to 3 + 3 + 3 candidates with 25s x 4 retries caused 10-58s stalls.
+        # Bound cascade to 2 primary recordings + 1 cleaned-title fallback + 2 works, reuse matched
+        # work_data, and use interactive=True (12s timeout, max 2 attempts).
         cleaned_title = clean_track_title(tr["title"])
+        raw_title_lower = (tr["title"] or "").strip().lower()
+        searched_cleaned_title = False
         rec_mbid = tr.get("mb_recording_id")
         candidate_rec_ids: list[str] = []
         if rec_mbid:
             candidate_rec_ids.append(rec_mbid)
         if not candidate_rec_ids and isrc:
-            recs = await self.mb.search_recording_by_isrc(isrc)
-            for r in recs[:3]:
+            recs = await self.mb.search_recording_by_isrc(isrc, interactive=True)
+            for r in recs[:2]:
                 if r.get("id") and r["id"] not in candidate_rec_ids:
                     candidate_rec_ids.append(r["id"])
         if not candidate_rec_ids:
-            recs = await self.mb.search_recording(artist_name, tr["title"])
-            for r in recs[:3]:
+            recs = await self.mb.search_recording(artist_name, tr["title"], interactive=True)
+            if cleaned_title and cleaned_title.lower() == raw_title_lower:
+                searched_cleaned_title = True
+            for r in recs[:2]:
                 if int(r.get("score") or 0) >= 85 and r.get("id") and r["id"] not in candidate_rec_ids:
                     candidate_rec_ids.append(r["id"])
-        if not candidate_rec_ids and cleaned_title and cleaned_title.lower() != (tr["title"] or "").strip().lower():
-            recs = await self.mb.search_recording(artist_name, cleaned_title)
-            for r in recs[:3]:
+        if not candidate_rec_ids and cleaned_title and cleaned_title.lower() != raw_title_lower:
+            searched_cleaned_title = True
+            recs = await self.mb.search_recording(artist_name, cleaned_title, interactive=True)
+            for r in recs[:2]:
                 if int(r.get("score") or 0) >= 80 and r.get("id") and r["id"] not in candidate_rec_ids:
                     candidate_rec_ids.append(r["id"])
 
         rec = None
         work_mbid = None
+        work_data = None
         for cid in candidate_rec_ids:
-            cand_rec = await self.mb.lookup_recording(cid)
+            cand_rec = await self.mb.lookup_recording(cid, interactive=True)
             if not cand_rec:
                 continue
             if rec is None:
@@ -1077,15 +1119,19 @@ class SyncEngine:
             if work_mbid:
                 break
 
-        # If the first recording had no Work link, try a cleaned-title recording search to find the Work
-        if not work_mbid and cleaned_title:
-            recs_clean = await self.mb.search_recording(artist_name, cleaned_title)
+        # If primary recording had no Work link, try at most 1 extra cleaned-title recording
+        if not work_mbid and cleaned_title and not searched_cleaned_title:
+            recs_clean = await self.mb.search_recording(artist_name, cleaned_title, interactive=True)
+            extra_checked = 0
             for r in recs_clean[:3]:
                 cid = r.get("id")
                 if not cid or cid in candidate_rec_ids or int(r.get("score") or 0) < 80:
                     continue
-                cand_rec = await self.mb.lookup_recording(cid)
+                extra_checked += 1
+                cand_rec = await self.mb.lookup_recording(cid, interactive=True)
                 if not cand_rec:
+                    if extra_checked >= 1:
+                        break
                     continue
                 if rec is None:
                     rec = cand_rec
@@ -1096,13 +1142,13 @@ class SyncEngine:
                         rec = cand_rec
                         rec_mbid = cid
                         break
-                if work_mbid:
+                if work_mbid or extra_checked >= 1:
                     break
 
         # Direct Work search fallback if recording had no linked Work (common on older/live Brazilian recordings)
         if not work_mbid and cleaned_title and len(normalize_text(cleaned_title)) >= 4:
             target_wnorm = normalize_text(cleaned_title)
-            works_found = await self.mb.search_work(cleaned_title)
+            works_found = await self.mb.search_work(cleaned_title, interactive=True)
             exact_works = [
                 w for w in works_found
                 if w.get("id") and int(w.get("score") or 0) >= 95 and normalize_text(w.get("title")) == target_wnorm
@@ -1111,8 +1157,8 @@ class SyncEngine:
                 work_mbid = exact_works[0]["id"]
             elif exact_works:
                 ar_norm = normalize_text(artist_name)
-                for w in exact_works[:3]:
-                    wd = await self.mb.lookup_work(w["id"])
+                for w in exact_works[:2]:
+                    wd = await self.mb.lookup_work(w["id"], interactive=True)
                     if not wd:
                         continue
                     # Match if any artist relation or recording mentions our artist
@@ -1123,6 +1169,7 @@ class SyncEngine:
                     ]
                     if ar_norm and any(ar_norm in rn or rn in ar_norm for rn in rel_artists if rn):
                         work_mbid = w["id"]
+                        work_data = wd
                         break
 
         if not rec_mbid and not work_mbid:
@@ -1130,7 +1177,8 @@ class SyncEngine:
                 conn.execute("UPDATE tracks SET isrc=COALESCE(?, isrc), enriched_mb=1, updated_at=? WHERE id=?", (isrc, int(time.time()), track_id))
             return
 
-        work_data = await self.mb.lookup_work(work_mbid) if work_mbid else None
+        if work_mbid and work_data is None:
+            work_data = await self.mb.lookup_work(work_mbid, interactive=True)
         rating = (rec or {}).get("rating") or {}
 
         with self.db.session() as conn:
@@ -1233,48 +1281,181 @@ class SyncEngine:
             )
 
     async def find_work_covers_on_spotify(self, track_id: int, limit: int = 12) -> list[dict[str, Any]]:
-        """Finds other recordings of the same MB Work that exist on Spotify (cached)."""
+        """Finds other recordings of the same MB Work + same-title versions on Spotify (cached & deduplicated)."""
         await self.enrich_track_deep(track_id)
         with self.db.session() as conn:
-            row = conn.execute("SELECT mb_work_id, mb_recording_id FROM tracks WHERE id=?", (track_id,)).fetchone()
-            if not row or not row["mb_work_id"]:
+            row = conn.execute(
+                "SELECT spotify_id, title, mb_work_id, mb_recording_id FROM tracks WHERE id=?",
+                (track_id,),
+            ).fetchone()
+            if not row:
                 return []
+            self_sp_id = row["spotify_id"]
+            track_title = row["title"] or ""
             work_mbid = row["mb_work_id"]
             self_rec = row["mb_recording_id"]
+            cleaned_title = clean_track_title(track_title)
+            base_norm = normalize_text(cleaned_title)
+            cache_key = work_mbid or (f"title:{base_norm}" if base_norm else None)
+            if not cache_key:
+                return []
 
-        work_data = await self.mb.lookup_work(work_mbid)
-        if not work_data:
-            return []
+            # Clean up any legacy corrupted cache rows where multiple MB recordings pointed to the same Spotify track
+            conn.execute(
+                """
+                DELETE FROM work_covers_cache
+                WHERE mb_work_id=? AND spotify_track_id IN (
+                    SELECT spotify_track_id FROM work_covers_cache
+                    WHERE mb_work_id=? AND spotify_track_id IS NOT NULL
+                    GROUP BY spotify_track_id
+                    HAVING COUNT(*) > 1
+                )
+                """,
+                (cache_key, cache_key),
+            )
+            seen_sp_ids: set[str] = {
+                r["spotify_track_id"]
+                for r in conn.execute(
+                    "SELECT spotify_track_id FROM work_covers_cache WHERE mb_work_id=? AND spotify_track_id IS NOT NULL",
+                    (cache_key,),
+                ).fetchall()
+            }
+            seen_artists: set[str] = {
+                normalize_text(r["artist_name"])
+                for r in conn.execute(
+                    "SELECT artist_name FROM work_covers_cache WHERE mb_work_id=? AND spotify_track_id IS NOT NULL",
+                    (cache_key,),
+                ).fetchall()
+                if r["artist_name"]
+            }
+            if self_sp_id:
+                seen_sp_ids.add(self_sp_id)
 
-        checked = 0
-        for rel in work_data.get("relations") or []:
-            rec = rel.get("recording")
-            if not rec or not rec.get("id") or rec["id"] == self_rec:
-                continue
-            rmbid = rec["id"]
+        # 1. MusicBrainz Work recordings (confirmed same composition)
+        if work_mbid:
+            work_data = await self.mb.lookup_work(work_mbid)
+            checked = 0
+            for rel in (work_data or {}).get("relations") or []:
+                rec = rel.get("recording")
+                if not rec or not rec.get("id") or rec["id"] == self_rec:
+                    continue
+                rmbid = rec["id"]
+                with self.db.session() as conn:
+                    exists = conn.execute(
+                        "SELECT 1 FROM work_covers_cache WHERE mb_work_id=? AND mb_recording_id=?",
+                        (cache_key, rmbid),
+                    ).fetchone()
+                if exists:
+                    continue
+                if checked >= limit:
+                    break
+                checked += 1
+
+                # Extract artist credit & ISRC; /work recording-rels omit them so lookup the recording
+                ac = rec.get("artist-credit") or []
+                isrcs = rec.get("isrcs") or []
+                if not ac and not isrcs:
+                    full_rec = await self.mb.lookup_recording(rmbid)
+                    if full_rec:
+                        ac = full_rec.get("artist-credit") or []
+                        isrcs = full_rec.get("isrcs") or []
+                        if not rec.get("title") and full_rec.get("title"):
+                            rec = full_rec
+
+                artist_name = "".join(
+                    (
+                        (c.get("name") or (c.get("artist") or {}).get("name") or "") + (c.get("joinphrase") or "")
+                        if isinstance(c, dict)
+                        else str(c)
+                    )
+                    for c in ac
+                ).strip()
+                isrc = isrcs[0] if isrcs else None
+                title = rec.get("title") or (work_data or {}).get("title") or track_title
+
+                # Never search Spotify by title alone here — wait for title fallback step below
+                sp_hit = None
+                if isrc or artist_name:
+                    candidate = await self.spotify.search_track_by_isrc_or_name(title, artist_name, isrc=isrc)
+                    if candidate and candidate.get("id"):
+                        if isrc:
+                            sp_hit = candidate
+                        else:
+                            cand_artists = [normalize_text(a.get("name")) for a in (candidate.get("artists") or [])]
+                            want_norm = normalize_text(artist_name)
+                            if want_norm and any(
+                                ca == want_norm or want_norm in ca or ca in want_norm for ca in cand_artists if ca
+                            ):
+                                sp_hit = candidate
+
+                with self.db.session() as conn:
+                    if sp_hit and sp_hit.get("id") not in seen_sp_ids:
+                        seen_sp_ids.add(sp_hit["id"])
+                        alb = sp_hit.get("album") or {}
+                        imgs = alb.get("images") or []
+                        art_names = ", ".join(a.get("name", "") for a in (sp_hit.get("artists") or []))
+                        primary_norm = normalize_text((sp_hit.get("artists") or [{}])[0].get("name"))
+                        if primary_norm:
+                            seen_artists.add(primary_norm)
+                        if art_names:
+                            seen_artists.add(normalize_text(art_names))
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO work_covers_cache
+                            (mb_work_id, mb_recording_id, title, artist_name, spotify_track_id, spotify_album_id, spotify_album_name, spotify_cover_url, spotify_url, checked_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                cache_key,
+                                rmbid,
+                                sp_hit.get("name") or title,
+                                art_names or artist_name,
+                                sp_hit.get("id"),
+                                alb.get("id"),
+                                alb.get("name"),
+                                imgs[0]["url"] if imgs else None,
+                                (sp_hit.get("external_urls") or {}).get("spotify"),
+                                int(time.time()),
+                            ),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO work_covers_cache
+                            (mb_work_id, mb_recording_id, title, artist_name, spotify_track_id, checked_at)
+                            VALUES (?, ?, ?, ?, NULL, ?)
+                            """,
+                            (cache_key, rmbid, title, artist_name, int(time.time())),
+                        )
+
+        # 2. Complement with direct Spotify title search (deduplicated per primary artist)
+        if base_norm and len(base_norm) >= 3:
+            try:
+                sp_res = await self.spotify.search(f'track:"{cleaned_title}"', types="track", limit=20)
+                sp_items = (sp_res.get("tracks") or {}).get("items") or []
+            except Exception:
+                sp_items = []
             with self.db.session() as conn:
-                exists = conn.execute(
-                    "SELECT 1 FROM work_covers_cache WHERE mb_work_id=? AND mb_recording_id=?",
-                    (work_mbid, rmbid),
-                ).fetchone()
-            if exists:
-                continue
-            if checked >= limit:
-                break
-            checked += 1
-
-            # Extract artist credit if present, else lookup recording title
-            ac = rec.get("artist-credit") or []
-            artist_name = ""
-            if ac and isinstance(ac[0], dict):
-                artist_name = ac[0].get("name") or (ac[0].get("artist") or {}).get("name") or ""
-            title = rec.get("title") or work_data.get("title") or ""
-            sp_hit = await self.spotify.search_track_by_isrc_or_name(title, artist_name)
-            with self.db.session() as conn:
-                if sp_hit:
-                    alb = sp_hit.get("album") or {}
+                for it in sp_items:
+                    sp_id = it.get("id")
+                    if not sp_id or sp_id in seen_sp_ids:
+                        continue
+                    it_title = it.get("name") or ""
+                    it_norm = normalize_text(clean_track_title(it_title))
+                    if not it_norm:
+                        continue
+                    # Match exact cleaned title or medleys/versions starting with the cleaned title
+                    if it_norm != base_norm and not it_norm.startswith(base_norm + " "):
+                        continue
+                    artists_list = it.get("artists") or []
+                    art_names = ", ".join(a.get("name", "") for a in artists_list if a.get("name"))
+                    primary_norm = normalize_text(artists_list[0].get("name") if artists_list else "")
+                    if not art_names or not primary_norm or primary_norm in seen_artists:
+                        continue
+                    seen_sp_ids.add(sp_id)
+                    seen_artists.add(primary_norm)
+                    alb = it.get("album") or {}
                     imgs = alb.get("images") or []
-                    art_names = ", ".join(a.get("name", "") for a in (sp_hit.get("artists") or []))
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO work_covers_cache
@@ -1282,34 +1463,33 @@ class SyncEngine:
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
-                            work_mbid,
-                            rmbid,
-                            sp_hit.get("name") or title,
-                            art_names or artist_name,
-                            sp_hit.get("id"),
+                            cache_key,
+                            f"sp_title:{sp_id}",
+                            it_title,
+                            art_names,
+                            sp_id,
                             alb.get("id"),
                             alb.get("name"),
                             imgs[0]["url"] if imgs else None,
-                            (sp_hit.get("external_urls") or {}).get("spotify"),
+                            (it.get("external_urls") or {}).get("spotify"),
                             int(time.time()),
                         ),
-                    )
-                else:
-                    conn.execute(
-                        """
-                        INSERT OR REPLACE INTO work_covers_cache
-                        (mb_work_id, mb_recording_id, title, artist_name, spotify_track_id, checked_at)
-                        VALUES (?, ?, ?, ?, NULL, ?)
-                        """,
-                        (work_mbid, rmbid, title, artist_name, int(time.time())),
                     )
 
         with self.db.session() as conn:
             rows = conn.execute(
-                "SELECT * FROM work_covers_cache WHERE mb_work_id=? AND spotify_track_id IS NOT NULL ORDER BY artist_name",
-                (work_mbid,),
+                """
+                SELECT * FROM work_covers_cache
+                WHERE mb_work_id=? AND spotify_track_id IS NOT NULL AND spotify_track_id != ?
+                GROUP BY spotify_track_id
+                ORDER BY (CASE WHEN mb_recording_id LIKE 'sp_title:%' THEN 1 ELSE 0 END) ASC, artist_name ASC
+                """,
+                (cache_key, self_sp_id or ""),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [
+                {**dict(r), "match_source": "title" if str(r["mb_recording_id"]).startswith("sp_title:") else "work"}
+                for r in rows
+            ]
 
     # ------------------------------------------------------------------
     # On-Demand External Artist & Discography Loader
@@ -1352,6 +1532,110 @@ class SyncEngine:
             conn.execute("UPDATE artists SET discography_loaded=1, updated_at=? WHERE id=?", (int(time.time()), artist_id))
         return count
 
+    async def find_artist_external_credits_on_spotify(
+        self,
+        artist_id: int,
+        limit: int = 15,
+    ) -> list[dict[str, Any]]:
+        """Finds albums by OTHER artists where this artist is credited on Discogs, verified on Spotify."""
+        with self.db.session() as conn:
+            row = conn.execute("SELECT id, name, name_norm, discogs_id FROM artists WHERE id=?", (artist_id,)).fetchone()
+            if not row:
+                return []
+            artist = dict(row)
+
+        dg_id = artist.get("discogs_id")
+        if not dg_id:
+            await self.enrich_artist_dg(artist_id, force=True)
+            with self.db.session() as conn:
+                row = conn.execute("SELECT discogs_id FROM artists WHERE id=?", (artist_id,)).fetchone()
+                dg_id = row["discogs_id"] if row else None
+        if not dg_id:
+            return []
+
+        releases = await self.discogs.get_artist_releases(int(dg_id), page=1, per_page=60)
+        if not releases:
+            return []
+
+        artist_norm = artist["name_norm"]
+        with self.db.session() as conn:
+            local_album_norms = {
+                r["title_norm"]
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT al.title_norm FROM albums al
+                    JOIN album_artists aa ON aa.album_id=al.id
+                    WHERE aa.artist_id=?
+                    """,
+                    (artist_id,),
+                ).fetchall()
+            }
+
+        seen_candidates: set[tuple[str, str]] = set()
+        seen_sp_albums: set[str] = set()
+        verified: list[dict[str, Any]] = []
+        checked = 0
+
+        for rel in releases:
+            role = (rel.get("role") or "").strip()
+            if not role or role.lower() == "main":
+                continue
+            r_title = (rel.get("title") or "").strip()
+            r_artist = clean_discogs_name(rel.get("artist") or "")
+            if not r_title or not r_artist:
+                continue
+            r_artist_norm = normalize_text(r_artist)
+            r_title_norm = normalize_text(clean_album_title(r_title))
+            if not r_title_norm or r_artist_norm == artist_norm or r_artist_norm == "various":
+                continue
+            if r_title_norm in local_album_norms:
+                continue
+            cand_key = (r_artist_norm, r_title_norm)
+            if cand_key in seen_candidates:
+                continue
+            seen_candidates.add(cand_key)
+
+            if checked >= 25 or len(verified) >= limit:
+                break
+            checked += 1
+
+            try:
+                raw = await self.spotify.search(f'album:"{clean_album_title(r_title)}" artist:"{r_artist}"', types="album", limit=3)
+                items = (raw.get("albums") or {}).get("items") or []
+            except Exception:
+                items = []
+
+            sp_match = None
+            for it in items:
+                sp_aid = it.get("id")
+                if not sp_aid or sp_aid in seen_sp_albums:
+                    continue
+                sp_tnorm = normalize_text(clean_album_title(it.get("name") or ""))
+                if sp_tnorm == r_title_norm or r_title_norm in sp_tnorm or sp_tnorm in r_title_norm:
+                    sp_match = it
+                    break
+
+            if not sp_match:
+                continue
+
+            sp_aid = sp_match["id"]
+            seen_sp_albums.add(sp_aid)
+            imgs = sp_match.get("images") or []
+            sp_artists = ", ".join(a.get("name", "") for a in (sp_match.get("artists") or []) if a.get("name"))
+            verified.append(
+                {
+                    "spotify_album_id": sp_aid,
+                    "title": sp_match.get("name") or r_title,
+                    "artist_name": sp_artists or r_artist,
+                    "year": rel.get("year") or extract_year(sp_match.get("release_date")),
+                    "role": role,
+                    "cover_url": imgs[0]["url"] if imgs else None,
+                    "spotify_url": (sp_match.get("external_urls") or {}).get("spotify"),
+                }
+            )
+
+        return verified
+
     async def ensure_album_full_and_enrich(self, album_id: int) -> None:
         with self.db.session() as conn:
             row = conn.execute("SELECT spotify_id, enriched_mb, enriched_dg FROM albums WHERE id=?", (album_id,)).fetchone()
@@ -1382,33 +1666,42 @@ class SyncEngine:
         mbid: str | None = None,
         discogs_id: int | None = None,
     ) -> int | None:
-        """Resolves a related artist locally or imports from Spotify on demand."""
-        norm = normalize_text(name)
+        """Resolves a related artist locally, links Spotify if an exact match exists, or creates a local MB/Discogs artist page."""
+        clean_name = name.strip()
+        if not clean_name:
+            return None
+        norm = normalize_text(clean_name)
         with self.db.session() as conn:
+            row = None
             if mbid:
                 row = conn.execute("SELECT id FROM artists WHERE mbid=?", (mbid,)).fetchone()
-                if row:
-                    return int(row["id"])
-            if discogs_id:
+            if not row and discogs_id:
                 row = conn.execute("SELECT id FROM artists WHERE discogs_id=?", (int(discogs_id),)).fetchone()
-                if row:
-                    return int(row["id"])
-            if norm:
+            if not row and norm:
                 row = conn.execute("SELECT id FROM artists WHERE name_norm=? LIMIT 1", (norm,)).fetchone()
-                if row:
-                    return int(row["id"])
+            if row:
+                return int(row["id"])
 
-        if not name.strip():
-            return None
-        raw = await self.spotify.search(name.strip(), types="artist", limit=5)
-        items = (raw.get("artists") or {}).get("items") or []
-        if not items:
-            return None
-        best = next((a for a in items if normalize_text(a.get("name")) == norm), items[0])
-        aid = await self.open_spotify_artist_on_demand(best["id"], load_discography=False)
-        if aid and (mbid or discogs_id):
-            self.db.set_manual_match("artist", aid, mbid=mbid, discogs_id=discogs_id)
-            asyncio.create_task(self._enrich_artist_both(aid))
+        best_sp = None
+        try:
+            raw = await self.spotify.search(clean_name, types="artist", limit=5)
+            items = (raw.get("artists") or {}).get("items") or []
+            best_sp = next((a for a in items if normalize_text(a.get("name")) == norm), None)
+        except Exception:
+            best_sp = None
+
+        if best_sp and best_sp.get("id"):
+            aid = await self.open_spotify_artist_on_demand(best_sp["id"], load_discography=False)
+            if aid and (mbid or discogs_id):
+                self.db.set_manual_match("artist", aid, mbid=mbid, discogs_id=discogs_id)
+                asyncio.create_task(self._enrich_artist_both(aid))
+            if aid:
+                self.db.reconcile_entity_links()
+                return aid
+
+        aid = self.db.upsert_artist_local(clean_name, mbid=mbid, discogs_id=discogs_id)
+        self.db.reconcile_entity_links()
+        asyncio.create_task(self._enrich_artist_both(aid))
         return aid
 
     @staticmethod

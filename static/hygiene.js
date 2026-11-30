@@ -90,7 +90,7 @@ async function renderHygiene(container) {
       </div>
     </div>
 
-    <div class="hygiene-banner">
+    <div class="hygiene-banner" data-about="hygiene:batch_actions">
       <div style="display:flex; flex-direction:column; gap:6px;">
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           ${
@@ -123,14 +123,26 @@ async function renderHygiene(container) {
     <div class="hygiene-cat-grid">
       ${categories
         .map(
-          (cat) => `
-        <button class="hygiene-cat-card ${h.tab === cat.id ? 'active' : ''}" onclick="setHygieneTab('${cat.id}')">
+          (cat) => {
+            const aboutMap = {
+              not_followed: 'hygiene:not_followed',
+              followed_no_saved: 'hygiene:followed_no_saved',
+              duplicates: 'hygiene:duplicates',
+              dup_artists: 'hygiene:dup_artists',
+              duplicate_artists: 'hygiene:dup_artists',
+              unavailable: 'hygiene:unavailable',
+              playlist_issues: 'hygiene:playlist_issues',
+            };
+            const ak = aboutMap[cat.id] || 'nav:hygiene';
+            return `
+        <button class="hygiene-cat-card ${h.tab === cat.id ? 'active' : ''}" data-about="${ak}" onclick="setHygieneTab('${cat.id}')">
           <div class="hygiene-cat-top">
             <span class="hygiene-cat-title">${esc(cat.title)}</span>
             <span class="hygiene-cat-count">${cat.count}</span>
           </div>
           <div class="hygiene-cat-desc">${esc(cat.desc)}</div>
-        </button>`
+        </button>`;
+          }
         )
         .join('')}
     </div>

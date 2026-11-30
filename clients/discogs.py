@@ -157,6 +157,20 @@ class DiscogsClient:
             cache_key=str(artist_id),
         )
 
+    async def get_artist_releases(
+        self,
+        artist_id: int,
+        page: int = 1,
+        per_page: int = 60,
+    ) -> list[dict[str, Any]]:
+        data = await self._request(
+            f"/artists/{artist_id}/releases",
+            params={"sort": "year", "sort_order": "desc", "page": page, "per_page": per_page},
+            cache_entity="artist_releases",
+            cache_key=f"{artist_id}:p{page}:n{per_page}",
+        )
+        return (data or {}).get("releases") or []
+
     async def get_label(self, label_id: int) -> dict[str, Any] | None:
         return await self._request(
             f"/labels/{label_id}",

@@ -1,4 +1,4 @@
-/* BibSort v3 — Panorama: Mapa Geográfico, Linha do Tempo Real & Caminhos Musicais */
+/* BibSort v3 — Panorama: Mapa Geográfico & Linha do Tempo Real */
 
 const COUNTRY_COORDS = {
   US: [-98, 39], CA: [-106, 56], MX: [-102, 23], BR: [-52, -14], AR: [-64, -34],
@@ -90,15 +90,10 @@ const MAP_REGIONS = {
 };
 
 let _insightsTab = 'geo';
-let _insightsNetworkArtistId = null;
 let _geoRegion = 'world';
-let _netKinds = { collab: true, relation: true, credit: true, label: false };
 
 async function renderInsights(container, param) {
-  if (param && param.startsWith('network/')) {
-    _insightsTab = 'network';
-    _insightsNetworkArtistId = Number(param.split('/')[1]) || null;
-  } else if (param === 'timeline' || param === 'geo' || param === 'network') {
+  if (param === 'timeline' || param === 'geo') {
     _insightsTab = param;
   }
 
@@ -117,24 +112,22 @@ function _renderInsightsShell(container, data) {
   container.innerHTML = `
     <div class="section-head" style="margin-top:0">
       <div>
-        <h2>Panorama & Conexões</h2>
-        <div class="section-sub">Geografia da sua biblioteca, linha do tempo original vs. Spotify e caminhos musicais entre artistas.</div>
+        <h2>Panorama</h2>
+        <div class="section-sub">Geografia da sua biblioteca e linha do tempo original vs. Spotify.</div>
       </div>
     </div>
 
     <div class="chip-bar" style="margin-bottom:16px;">
-      <button class="tag-pill ${_insightsTab === 'geo' ? 'tag-genre' : 'tag-meta'}" onclick="switchInsightsTab('geo')">Geografia & Mapa</button>
-      <button class="tag-pill ${_insightsTab === 'timeline' ? 'tag-genre' : 'tag-meta'}" onclick="switchInsightsTab('timeline')">Linha do Tempo Real</button>
-      <button class="tag-pill ${_insightsTab === 'network' ? 'tag-genre' : 'tag-meta'}" onclick="switchInsightsTab('network')">Caminhos Musicais</button>
+      <button class="tag-pill ${_insightsTab === 'geo' ? 'tag-genre' : 'tag-meta'}" data-about="insights:geo" onclick="switchInsightsTab('geo')">Geografia & Mapa</button>
+      <button class="tag-pill ${_insightsTab === 'timeline' ? 'tag-genre' : 'tag-meta'}" data-about="insights:timeline" onclick="switchInsightsTab('timeline')">Linha do Tempo Real</button>
     </div>
 
     <div id="insightsBody"></div>
   `;
 
   const body = document.getElementById('insightsBody');
-  if (_insightsTab === 'geo') _renderGeoTab(body, data);
-  else if (_insightsTab === 'timeline') _renderTimelineTab(body, data);
-  else _renderNetworkTab(body);
+  if (_insightsTab === 'timeline') _renderTimelineTab(body, data);
+  else _renderGeoTab(body, data);
 }
 
 function jumpToCountryExplore(code) {
@@ -463,268 +456,4 @@ function _renderTimelineTab(body, data) {
       </div>
     </div>
   `;
-}
-
-// ------------------------------------------------------------------
-// Tab 3: Caminhos Musicais (Artist Network Graph & Shortest Path)
-// ------------------------------------------------------------------
-async function _renderNetworkTab(body) {
-  body.innerHTML = `
-    <div class="panel-box" style="margin-bottom:16px;">
-      <h3 style="margin-top:0;">Encontrar Caminho entre Dois Artistas</h3>
-      <div class="section-sub" style="margin-bottom:10px;">Descubra conexões via membros, bandas relacionadas, produtores/músicos creditados e selos em comum.</div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-        <input type="text" id="pathFromQuery" class="inline-input" placeholder="Artista A (ex: Caetano...)" oninput="searchPathArtist('from', this.value)" />
-        <select id="pathFromSel" class="inline-select" style="min-width:190px;"><option value="">Selecione Artista A</option></select>
-        <span class="section-sub">→</span>
-        <input type="text" id="pathToQuery" class="inline-input" placeholder="Artista B (ex: Gilberto...)" oninput="searchPathArtist('to', this.value)" />
-        <select id="pathToSel" class="inline-select" style="min-width:190px;"><option value="">Selecione Artista B</option></select>
-        <button class="btn btn-primary btn-sm" onclick="runArtistPath()">Buscar Caminho</button>
-      </div>
-      <div id="artistPathResult" style="margin-top:12px;"></div>
-    </div>
-
-    <div class="panel-box">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-        <h3 style="margin:0;">Mapa de Conexões de um Artista</h3>
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          <input type="text" class="inline-input" placeholder="Buscar artista central..." oninput="searchNetworkCenter(this.value)" />
-          <select id="netCenterSel" class="inline-select" style="min-width:200px;" onchange="if(this.value) loadArtistNetworkGraph(Number(this.value))">
-            <option value="">Escolher artista...</option>
-          </select>
-        </div>
-      </div>
-      <div class="chip-bar" style="margin-bottom:12px;" id="netKindBar">
-        <span style="font-size:11px; color:var(--text-muted); font-weight:700;">CONEXÕES:</span>
-        <button class="chip ${_netKinds.collab ? 'active' : ''}" onclick="toggleNetKind('collab')"><span style="color:#1db954;">●</span> Parcerias diretas</button>
-        <button class="chip ${_netKinds.relation ? 'active' : ''}" onclick="toggleNetKind('relation')"><span style="color:#c084fc;">●</span> Membro / Banda</button>
-        <button class="chip ${_netKinds.credit ? 'active' : ''}" onclick="toggleNetKind('credit')"><span style="color:#7cc0ff;">●</span> Créditos / Compositores</button>
-        <button class="chip ${_netKinds.label ? 'active' : ''}" onclick="toggleNetKind('label')"><span style="color:#fbbf24;">●</span> Mesmo selo</button>
-      </div>
-      <div id="artistNetworkCanvas"><div class="section-sub">Selecione um artista acima ou clique em "Conexões" na página de qualquer artista.</div></div>
-    </div>
-  `;
-
-  // Pre-populate dropdowns with library artists
-  try {
-    const res = await api('/api/artists?scope=library&limit=80&sort=albums_desc');
-    const opts = (res.items || []).map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
-    ['pathFromSel', 'pathToSel', 'netCenterSel'].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) el.innerHTML = `<option value="">Selecionar artista...</option>${opts}`;
-    });
-    if (_insightsNetworkArtistId) {
-      await loadArtistNetworkGraph(_insightsNetworkArtistId);
-    } else if ((res.items || []).length) {
-      await loadArtistNetworkGraph(res.items[0].id);
-    }
-  } catch {}
-}
-
-async function searchPathArtist(side, q) {
-  const sel = document.getElementById(side === 'from' ? 'pathFromSel' : 'pathToSel');
-  if (!sel) return;
-  const res = await api(`/api/artists?scope=all&limit=30&q=${encodeURIComponent(q)}`);
-  sel.innerHTML = (res.items || []).map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('') || '<option value="">Nenhum encontrado</option>';
-}
-
-async function searchNetworkCenter(q) {
-  const sel = document.getElementById('netCenterSel');
-  if (!sel) return;
-  const res = await api(`/api/artists?scope=all&limit=30&q=${encodeURIComponent(q)}`);
-  sel.innerHTML = `<option value="">Escolher artista...</option>` + (res.items || []).map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
-}
-
-async function runArtistPath() {
-  const from = document.getElementById('pathFromSel')?.value;
-  const to = document.getElementById('pathToSel')?.value;
-  const out = document.getElementById('artistPathResult');
-  if (!from || !to) {
-    out.innerHTML = `<div class="section-sub">Selecione dois artistas para buscar o caminho.</div>`;
-    return;
-  }
-  out.innerHTML = `<div class="section-sub">Calculando caminho mais curto...</div>`;
-  try {
-    const res = await api(`/api/insights/path?from=${from}&to=${to}`);
-    if (!res.found) {
-      out.innerHTML = `<div class="section-sub">Nenhum caminho encontrado (até 4 saltos) com os dados enriquecidos atuais.</div>`;
-      return;
-    }
-    const parts = [];
-    res.steps.forEach((st, i) => {
-      parts.push(`<button class="btn btn-secondary btn-sm" onclick="navigate('artist/${st.id}')">${esc(st.name)}</button>`);
-      if (res.edges[i]) {
-        const e = res.edges[i];
-        const cls = e.kind === 'collab' ? 'tag-genre' : e.kind === 'relation' ? 'tag-mb' : e.kind === 'credit' ? 'tag-style' : 'tag-amber';
-        parts.push(`<span class="tag-pill ${cls}">— ${esc(e.label)} →</span>`);
-      }
-    });
-    out.innerHTML = `<div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">${parts.join('')}</div>`;
-  } catch (err) {
-    out.innerHTML = `<div class="section-sub">Erro: ${esc(err.message)}</div>`;
-  }
-}
-
-function toggleNetKind(kind) {
-  _netKinds[kind] = !_netKinds[kind];
-  const bar = document.getElementById('netKindBar');
-  if (bar) {
-    bar.innerHTML = `
-      <span style="font-size:11px; color:var(--text-muted); font-weight:700;">CONEXÕES:</span>
-      <button class="chip ${_netKinds.collab ? 'active' : ''}" onclick="toggleNetKind('collab')"><span style="color:#1db954;">●</span> Parcerias diretas</button>
-      <button class="chip ${_netKinds.relation ? 'active' : ''}" onclick="toggleNetKind('relation')"><span style="color:#c084fc;">●</span> Membro / Banda</button>
-      <button class="chip ${_netKinds.credit ? 'active' : ''}" onclick="toggleNetKind('credit')"><span style="color:#7cc0ff;">●</span> Créditos / Compositores</button>
-      <button class="chip ${_netKinds.label ? 'active' : ''}" onclick="toggleNetKind('label')"><span style="color:#fbbf24;">●</span> Mesmo selo</button>
-    `;
-  }
-  if (_insightsNetworkArtistId) loadArtistNetworkGraph(_insightsNetworkArtistId);
-}
-
-function highlightNetNode(nodeId) {
-  const svg = document.getElementById('netGraphSvg');
-  const infoBar = document.getElementById('netHoverInfo');
-  const data = window._lastNetworkData;
-  if (!svg || !data) return;
-
-  if (!nodeId) {
-    svg.querySelectorAll('.net-edge').forEach((el) => {
-      el.setAttribute('stroke-opacity', el.dataset.inter === '1' ? '0.28' : '0.6');
-      el.setAttribute('stroke-width', el.dataset.inter === '1' ? '1.1' : '1.8');
-    });
-    svg.querySelectorAll('.net-node').forEach((el) => el.setAttribute('opacity', '1'));
-    if (infoBar) infoBar.innerHTML = 'Passe o mouse sobre um artista para destacar suas conexões, clique para centralizar nele ou clique no nó verde central para abrir sua página.';
-    return;
-  }
-
-  const connected = new Set([nodeId]);
-  const relDescs = [];
-  const nameById = new Map((data.nodes || []).map((n) => [n.id, n.name]));
-  svg.querySelectorAll('.net-edge').forEach((el) => {
-    const s = Number(el.dataset.source);
-    const t = Number(el.dataset.target);
-    if (s === nodeId || t === nodeId) {
-      connected.add(s);
-      connected.add(t);
-      el.setAttribute('stroke-opacity', '0.95');
-      el.setAttribute('stroke-width', '2.5');
-      const other = s === nodeId ? t : s;
-      relDescs.push(`<strong>${esc(nameById.get(other) || '')}</strong> (${esc(el.dataset.label || '')})`);
-    } else {
-      el.setAttribute('stroke-opacity', '0.08');
-      el.setAttribute('stroke-width', '1');
-    }
-  });
-  svg.querySelectorAll('.net-node').forEach((el) => {
-    el.setAttribute('opacity', connected.has(Number(el.dataset.id)) ? '1' : '0.25');
-  });
-  if (infoBar) {
-    infoBar.innerHTML = `<strong>${esc(nameById.get(nodeId) || '')}</strong> conectado a: ${relDescs.slice(0, 6).join(' · ') || '—'}`;
-  }
-}
-
-async function loadArtistNetworkGraph(artistId) {
-  _insightsNetworkArtistId = artistId;
-  const canvas = document.getElementById('artistNetworkCanvas');
-  if (!canvas) return;
-  canvas.innerHTML = `<div class="section-sub">Carregando grafo de conexões...</div>`;
-  try {
-    const activeKinds = Object.entries(_netKinds).filter(([, on]) => on).map(([k]) => k);
-    if (!activeKinds.length) {
-      canvas.innerHTML = `<div class="empty-state">Ative pelo menos um tipo de conexão acima.</div>`;
-      return;
-    }
-    const qs = new URLSearchParams({
-      limit: '18',
-      include_labels: _netKinds.label ? '1' : '0',
-      kinds: activeKinds.join(','),
-    });
-    const net = await api(`/api/insights/network/${artistId}?${qs.toString()}`);
-    window._lastNetworkData = net;
-    const nodes = net.nodes || [];
-    const edges = net.edges || [];
-    if (nodes.length <= 1) {
-      canvas.innerHTML = `<div class="empty-state">Nenhuma conexão encontrada com os filtros ativos. Tente ativar "Mesmo selo" ou enriquecer mais artistas/álbuns.</div>`;
-      return;
-    }
-
-    const W = 800, H = 440, cx = W / 2, cy = H / 2, R = 165;
-    const centerNode = nodes.find((n) => n.id === net.center_id) || nodes[0];
-    const outerNodes = nodes.filter((n) => n.id !== centerNode.id);
-    const pos = { [centerNode.id]: { x: cx, y: cy } };
-    outerNodes.forEach((n, idx) => {
-      const ang = (2 * Math.PI * idx) / outerNodes.length - Math.PI / 2;
-      pos[n.id] = { x: cx + R * Math.cos(ang), y: cy + R * Math.sin(ang) };
-    });
-
-    const colorOf = (kind) =>
-      kind === 'collab' ? '#1db954' : kind === 'relation' ? '#c084fc' : kind === 'credit' ? '#7cc0ff' : '#fbbf24';
-    const badgeOf = (kind) =>
-      kind === 'collab' ? 'tag-genre' : kind === 'relation' ? 'tag-mb' : kind === 'credit' ? 'tag-style' : 'tag-amber';
-
-    const edgesSVG = edges
-      .map((e) => {
-        const p1 = pos[e.source], p2 = pos[e.target];
-        if (!p1 || !p2) return '';
-        const isInter = e.source !== centerNode.id && e.target !== centerNode.id;
-        return `
-          <line class="net-edge"
-                data-source="${e.source}" data-target="${e.target}" data-inter="${isInter ? '1' : '0'}" data-label="${esc(e.label)}"
-                x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}"
-                stroke="${colorOf(e.kind)}"
-                stroke-opacity="${isInter ? '0.28' : '0.6'}"
-                stroke-width="${isInter ? '1.1' : '1.8'}"
-                ${isInter ? 'stroke-dasharray="3 3"' : ''} />`;
-      })
-      .join('');
-
-    const nodesSVG = nodes
-      .map((n) => {
-        const p = pos[n.id];
-        const isCenter = n.id === centerNode.id;
-        const primaryEdge = edges.find((e) => (e.source === centerNode.id && e.target === n.id) || (e.target === centerNode.id && e.source === n.id));
-        const ringColor = isCenter ? '#ffffff' : primaryEdge ? colorOf(primaryEdge.kind) : '#555';
-        return `
-          <g class="net-node" data-id="${n.id}" style="cursor:pointer;"
-             onmouseenter="highlightNetNode(${n.id})"
-             onmouseleave="highlightNetNode(null)"
-             onclick="${isCenter ? `navigate('artist/${n.id}')` : `loadArtistNetworkGraph(${n.id})`}">
-            <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${isCenter ? 26 : 15}"
-                    fill="${isCenter ? '#1db954' : '#202020'}" stroke="${ringColor}" stroke-width="${isCenter ? 2.2 : 1.8}" />
-            <text x="${p.x.toFixed(1)}" y="${(p.y + (isCenter ? 41 : 27)).toFixed(1)}"
-                  text-anchor="middle" fill="#fff" font-size="${isCenter ? 12 : 10}" font-weight="${isCenter ? 800 : 600}"
-                  style="pointer-events:none;">${esc(n.name.slice(0, 22))}</text>
-            <title>${esc(n.name)}${primaryEdge ? ` — ${esc(primaryEdge.label)}` : ''}</title>
-          </g>`;
-      })
-      .join('');
-
-    const centerEdges = edges.filter((e) => e.source === centerNode.id || e.target === centerNode.id);
-    const nameMap = new Map(nodes.map((n) => [n.id, n]));
-    const listHTML = centerEdges
-      .map((e) => {
-        const otherId = e.source === centerNode.id ? e.target : e.source;
-        const other = nameMap.get(otherId);
-        if (!other) return '';
-        return `
-          <div class="credit-item" onclick="loadArtistNetworkGraph(${other.id})" onmouseenter="highlightNetNode(${other.id})" onmouseleave="highlightNetNode(null)">
-            <span><strong>${esc(other.name)}</strong> ${other.country ? `<span style="color:var(--text-muted)">(${esc(other.country)})</span>` : ''}</span>
-            <span class="tag-pill ${badgeOf(e.kind)}" style="flex-shrink:0;">${esc(e.label)}</span>
-          </div>`;
-      })
-      .join('');
-
-    canvas.innerHTML = `
-      <svg id="netGraphSvg" viewBox="0 0 ${W} ${H}" class="insights-svg">
-        <rect width="${W}" height="${H}" fill="#0f1211" rx="8" />
-        ${edgesSVG}
-        ${nodesSVG}
-      </svg>
-      <div id="netHoverInfo" class="section-sub" style="margin-top:8px; min-height:20px;">
-        Passe o mouse sobre um artista para destacar suas conexões, clique para centralizar nele ou clique no nó verde central para abrir sua página.
-      </div>
-      <div class="credit-list" style="margin-top:10px; max-height:240px; overflow-y:auto;">${listHTML}</div>
-    `;
-  } catch (err) {
-    canvas.innerHTML = `<div class="section-sub">Erro ao carregar grafo: ${esc(err.message)}</div>`;
-  }
 }

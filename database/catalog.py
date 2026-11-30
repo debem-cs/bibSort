@@ -44,11 +44,18 @@ class CatalogMixin:
                 dict(r)
                 for r in conn.execute(
                     f"""
-                    SELECT t.name, t.name_norm, COUNT(DISTINCT t.entity_id) AS count
-                    FROM tags_genres t
-                    JOIN albums al ON t.entity_type='album' AND t.entity_id=al.id
-                    WHERE {alb_filter} AND t.source IN ('mb_genre','mb_tag')
-                    GROUP BY t.name_norm ORDER BY count DESC LIMIT 120
+                    SELECT name, name_norm, COUNT(DISTINCT eid) AS count FROM (
+                        SELECT t.name, t.name_norm, 'al:' || t.entity_id AS eid
+                        FROM tags_genres t
+                        JOIN albums al ON t.entity_type='album' AND t.entity_id=al.id
+                        WHERE {alb_filter} AND t.source IN ('mb_genre','mb_tag')
+                        UNION ALL
+                        SELECT t.name, t.name_norm, 'ar:' || t.entity_id AS eid
+                        FROM tags_genres t
+                        JOIN artists ar ON t.entity_type='artist' AND t.entity_id=ar.id
+                        WHERE {art_filter} AND t.source IN ('mb_genre','mb_tag','spotify_genre')
+                    )
+                    GROUP BY name_norm ORDER BY count DESC LIMIT 140
                     """
                 ).fetchall()
             ]
@@ -193,12 +200,12 @@ class CatalogMixin:
             )
             args.extend([int(person_id), int(person_id)])
 
-        # Multi-tag filtering (genres, styles, mb_tags) with AND/OR mode
+        # Multi-tag filtering (genres, styles, mb_tags + spotify_genre) with AND/OR mode and artist inheritance
         tag_mode = (params.get("tag_mode") or "OR").upper()
-        for field, sources in (
-            ("genres", ("discogs_genre",)),
-            ("styles", ("discogs_style",)),
-            ("mb_tags", ("mb_genre", "mb_tag")),
+        for field, sources, inherit_artist in (
+            ("genres", ("discogs_genre",), False),
+            ("styles", ("discogs_style",), False),
+            ("mb_tags", ("mb_genre", "mb_tag", "spotify_genre"), True),
         ):
             vals = [normalize_text(v) for v in (params.get(field) or []) if v]
             if not vals:
@@ -206,16 +213,30 @@ class CatalogMixin:
             src_ph = ",".join("?" for _ in sources)
             if tag_mode == "AND":
                 for v in vals:
-                    where.append(
-                        f"EXISTS (SELECT 1 FROM tags_genres tg WHERE tg.entity_type='album' AND tg.entity_id=al.id AND tg.source IN ({src_ph}) AND tg.name_norm=?)"
-                    )
-                    args.extend(list(sources) + [v])
+                    if inherit_artist:
+                        where.append(
+                            f"(EXISTS (SELECT 1 FROM tags_genres tg WHERE tg.entity_type='album' AND tg.entity_id=al.id AND tg.source IN ({src_ph}) AND tg.name_norm=?) "
+                            f"OR EXISTS (SELECT 1 FROM album_artists aa JOIN tags_genres tg ON tg.entity_type='artist' AND tg.entity_id=aa.artist_id WHERE aa.album_id=al.id AND tg.source IN ({src_ph}) AND tg.name_norm=?))"
+                        )
+                        args.extend(list(sources) + [v] + list(sources) + [v])
+                    else:
+                        where.append(
+                            f"EXISTS (SELECT 1 FROM tags_genres tg WHERE tg.entity_type='album' AND tg.entity_id=al.id AND tg.source IN ({src_ph}) AND tg.name_norm=?)"
+                        )
+                        args.extend(list(sources) + [v])
             else:
                 val_ph = ",".join("?" for _ in vals)
-                where.append(
-                    f"EXISTS (SELECT 1 FROM tags_genres tg WHERE tg.entity_type='album' AND tg.entity_id=al.id AND tg.source IN ({src_ph}) AND tg.name_norm IN ({val_ph}))"
-                )
-                args.extend(list(sources) + vals)
+                if inherit_artist:
+                    where.append(
+                        f"(EXISTS (SELECT 1 FROM tags_genres tg WHERE tg.entity_type='album' AND tg.entity_id=al.id AND tg.source IN ({src_ph}) AND tg.name_norm IN ({val_ph})) "
+                        f"OR EXISTS (SELECT 1 FROM album_artists aa JOIN tags_genres tg ON tg.entity_type='artist' AND tg.entity_id=aa.artist_id WHERE aa.album_id=al.id AND tg.source IN ({src_ph}) AND tg.name_norm IN ({val_ph})))"
+                    )
+                    args.extend(list(sources) + vals + list(sources) + vals)
+                else:
+                    where.append(
+                        f"EXISTS (SELECT 1 FROM tags_genres tg WHERE tg.entity_type='album' AND tg.entity_id=al.id AND tg.source IN ({src_ph}) AND tg.name_norm IN ({val_ph}))"
+                    )
+                    args.extend(list(sources) + vals)
 
         sort_map = {
             "added_desc": "al.added_at DESC, al.id DESC",
@@ -335,7 +356,7 @@ class CatalogMixin:
 
         _apply_artist_tags(genres, ("discogs_genre",))
         _apply_artist_tags(styles, ("discogs_style",))
-        _apply_artist_tags(mb_tags, ("mb_tag", "mb_genre"))
+        _apply_artist_tags(mb_tags, ("mb_tag", "mb_genre", "spotify_genre"))
 
         sort_map = {
             "name_asc": "ar.name_norm ASC",
@@ -344,7 +365,7 @@ class CatalogMixin:
             "begin_desc": "COALESCE(NULLIF(ar.begin_date, ''), '0000') DESC, ar.name_norm ASC",
             "rating_desc": "COALESCE(ar.mb_rating, 0) DESC, ar.mb_rating_count DESC, ar.name_norm ASC",
         }
-        order_by = sort_map.get(params.get("sort") or "name_asc", sort_map["name_asc"])
+        order_by = sort_map.get(params.get("sort") or "begin_desc", sort_map["begin_desc"])
         limit = min(int(params.get("limit") or 60), 200)
         offset = max(int(params.get("offset") or 0), 0)
 
@@ -369,13 +390,13 @@ class CatalogMixin:
                     t["name"]
                     for t in conn.execute(
                         """
-                        SELECT name, MAX(vote_count) AS v FROM (
-                            SELECT name, vote_count FROM tags_genres WHERE entity_type='artist' AND entity_id=?
+                        SELECT MIN(name) AS name, MAX(vote_count) AS v FROM (
+                            SELECT name, name_norm, vote_count FROM tags_genres WHERE entity_type='artist' AND entity_id=?
                             UNION ALL
-                            SELECT tg.name, tg.vote_count FROM album_artists aa
+                            SELECT tg.name, tg.name_norm, tg.vote_count FROM album_artists aa
                             JOIN tags_genres tg ON tg.entity_type='album' AND tg.entity_id=aa.album_id AND tg.source='discogs_style'
                             WHERE aa.artist_id=?
-                        ) GROUP BY name ORDER BY v DESC LIMIT 4
+                        ) GROUP BY name_norm ORDER BY v DESC LIMIT 4
                         """,
                         (d["id"], d["id"]),
                     ).fetchall()
@@ -397,12 +418,31 @@ class CatalogMixin:
             ).fetchall()
         ]
         tags = conn.execute(
-            "SELECT source, name, vote_count FROM tags_genres WHERE entity_type='album' AND entity_id=? ORDER BY vote_count DESC",
+            "SELECT source, name, name_norm, vote_count FROM tags_genres WHERE entity_type='album' AND entity_id=? ORDER BY vote_count DESC",
             (al["id"],),
         ).fetchall()
         al["genres"] = [t["name"] for t in tags if t["source"] == "discogs_genre"]
         al["styles"] = [t["name"] for t in tags if t["source"] == "discogs_style"]
-        al["mb_tags"] = [t["name"] for t in tags if t["source"] in ("mb_genre", "mb_tag")][:6]
+        seen_mb: set[str] = set()
+        mb_list: list[str] = []
+        for t in tags:
+            if t["source"] in ("mb_genre", "mb_tag"):
+                nm = t["name_norm"] or normalize_text(t["name"])
+                if nm and nm not in seen_mb:
+                    seen_mb.add(nm)
+                    mb_list.append(t["name"])
+        if len(mb_list) < 6 and al["artists"]:
+            aids = [int(a["id"]) for a in al["artists"]]
+            aph = ",".join("?" for _ in aids)
+            for ar_t in conn.execute(
+                f"SELECT name, name_norm FROM tags_genres WHERE entity_type='artist' AND entity_id IN ({aph}) AND source IN ('spotify_genre','mb_genre') ORDER BY (source='spotify_genre') DESC, vote_count DESC LIMIT 12",
+                aids,
+            ).fetchall():
+                nm = ar_t["name_norm"] or normalize_text(ar_t["name"])
+                if nm and nm not in seen_mb and len(mb_list) < 6:
+                    seen_mb.add(nm)
+                    mb_list.append(ar_t["name"])
+        al["mb_tags"] = mb_list[:6]
         return al
 
     # ------------------------------------------------------------------
@@ -417,7 +457,21 @@ class CatalogMixin:
             artist["tags"] = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT source, name, vote_count FROM tags_genres WHERE entity_type='artist' AND entity_id=? ORDER BY vote_count DESC LIMIT 25",
+                    """
+                    SELECT
+                        CASE
+                            WHEN SUM(CASE WHEN source='spotify_genre' THEN 1 ELSE 0 END) > 0 THEN 'spotify_genre'
+                            WHEN SUM(CASE WHEN source='mb_genre' THEN 1 ELSE 0 END) > 0 THEN 'mb_genre'
+                            ELSE MIN(source)
+                        END AS source,
+                        MIN(name) AS name,
+                        MAX(vote_count) AS vote_count
+                    FROM tags_genres
+                    WHERE entity_type='artist' AND entity_id=?
+                    GROUP BY name_norm
+                    ORDER BY vote_count DESC, name ASC
+                    LIMIT 25
+                    """,
                     (artist_id,),
                 ).fetchall()
             ]
@@ -507,7 +561,140 @@ class CatalogMixin:
                 """,
                 (artist_id, artist_id),
             ).fetchall()
-            artist["collaborators"] = [dict(r) for r in collab_rows]
+            collaborators = [dict(r) for r in collab_rows]
+            if collaborators:
+                cids = [int(c["id"]) for c in collaborators]
+                cph = ",".join("?" for _ in cids)
+                shared_rows = conn.execute(
+                    f"""
+                    SELECT other_id,
+                           al.id, al.title, al.cover_url, al.original_year, al.spotify_year,
+                           al.primary_type, al.in_library,
+                           MAX(is_album_collab) AS is_album_collab,
+                           SUM(track_collab_count) AS shared_tracks
+                    FROM (
+                        SELECT aa2.artist_id AS other_id, aa1.album_id AS album_id, 1 AS is_album_collab, 0 AS track_collab_count
+                        FROM album_artists aa1
+                        JOIN album_artists aa2 ON aa2.album_id = aa1.album_id AND aa2.artist_id != aa1.artist_id
+                        WHERE aa1.artist_id = ? AND aa2.artist_id IN ({cph})
+                        UNION ALL
+                        SELECT ta2.artist_id AS other_id, t.album_id AS album_id, 0 AS is_album_collab, COUNT(DISTINCT t.id) AS track_collab_count
+                        FROM track_artists ta1
+                        JOIN track_artists ta2 ON ta2.track_id = ta1.track_id AND ta2.artist_id != ta1.artist_id
+                        JOIN tracks t ON t.id = ta1.track_id
+                        WHERE ta1.artist_id = ? AND ta2.artist_id IN ({cph})
+                        GROUP BY ta2.artist_id, t.album_id
+                    ) s
+                    JOIN albums al ON al.id = s.album_id
+                    GROUP BY s.other_id, al.id
+                    ORDER BY COALESCE(al.original_year, al.spotify_year, 0) DESC, al.title_norm ASC
+                    """,
+                    [artist_id, *cids, artist_id, *cids],
+                ).fetchall()
+                by_other: dict[int, list[dict[str, Any]]] = {}
+                for sr in shared_rows:
+                    d = dict(sr)
+                    oid = int(d.pop("other_id"))
+                    by_other.setdefault(oid, []).append(d)
+                for c in collaborators:
+                    c["shared_albums"] = by_other.get(int(c["id"]), [])
+            artist["collaborators"] = collaborators
+
+            # Cross-artist credits in local library (albums of OTHER artists where this artist is credited)
+            person_where = []
+            person_args: list[Any] = []
+            if artist.get("mbid"):
+                person_where.append("mbid=?")
+                person_args.append(artist["mbid"])
+            if artist.get("discogs_id"):
+                person_where.append("discogs_id=?")
+                person_args.append(int(artist["discogs_id"]))
+            if artist.get("spotify_id"):
+                person_where.append("spotify_artist_id=?")
+                person_args.append(artist["spotify_id"])
+            if artist.get("name_norm"):
+                person_where.append("name_norm=?")
+                person_args.append(artist["name_norm"])
+
+            credited_on: list[dict[str, Any]] = []
+            if person_where:
+                p_ids = [
+                    int(r["id"])
+                    for r in conn.execute(
+                        f"SELECT id FROM people WHERE {' OR '.join(person_where)}",
+                        person_args,
+                    ).fetchall()
+                ]
+                if p_ids:
+                    pph = ",".join("?" for _ in p_ids)
+                    cred_rows = conn.execute(
+                        f"""
+                        SELECT al.id AS album_id, al.title, al.cover_url, al.original_year, al.spotify_year,
+                               al.primary_type, al.in_library,
+                               GROUP_CONCAT(DISTINCT c.role) AS roles,
+                               ar.id AS other_artist_id, ar.name AS other_artist_name, ar.country AS other_artist_country
+                        FROM credits c
+                        LEFT JOIN tracks tr ON c.entity_type='track' AND tr.id=CAST(c.entity_id AS INTEGER)
+                        JOIN albums al ON al.id=CASE WHEN c.entity_type='album' THEN CAST(c.entity_id AS INTEGER) ELSE tr.album_id END
+                        JOIN album_artists aa ON aa.album_id=al.id AND aa.position=0
+                        JOIN artists ar ON ar.id=aa.artist_id
+                        WHERE c.person_id IN ({pph})
+                          AND NOT EXISTS (SELECT 1 FROM album_artists aa_self WHERE aa_self.album_id=al.id AND aa_self.artist_id=?)
+                        GROUP BY al.id
+                        ORDER BY COALESCE(al.original_year, al.spotify_year, 0) DESC, al.title_norm ASC
+                        LIMIT 60
+                        """,
+                        [*p_ids, artist_id],
+                    ).fetchall()
+                    by_other_art: dict[int, dict[str, Any]] = {}
+                    for cr in cred_rows:
+                        oid = int(cr["other_artist_id"])
+                        grp = by_other_art.setdefault(
+                            oid,
+                            {
+                                "id": oid,
+                                "name": cr["other_artist_name"],
+                                "country": cr["other_artist_country"],
+                                "album_count": 0,
+                                "sample_album": cr["title"],
+                                "roles_set": [],
+                                "shared_albums": [],
+                            },
+                        )
+                        grp["album_count"] += 1
+                        roles_str = cr["roles"] or ""
+                        for r_part in roles_str.split(","):
+                            rp = r_part.strip()
+                            if rp and rp not in grp["roles_set"] and len(grp["roles_set"]) < 3:
+                                grp["roles_set"].append(rp)
+                        grp["shared_albums"].append(
+                            {
+                                "id": int(cr["album_id"]),
+                                "title": cr["title"],
+                                "cover_url": cr["cover_url"],
+                                "original_year": cr["original_year"],
+                                "spotify_year": cr["spotify_year"],
+                                "primary_type": cr["primary_type"],
+                                "in_library": cr["in_library"],
+                                "roles": roles_str,
+                            }
+                        )
+                    credited_on = sorted(
+                        (
+                            {
+                                "id": g["id"],
+                                "name": g["name"],
+                                "country": g["country"],
+                                "album_count": g["album_count"],
+                                "sample_album": g["sample_album"],
+                                "roles_summary": ", ".join(g["roles_set"]),
+                                "shared_albums": g["shared_albums"],
+                            }
+                            for g in by_other_art.values()
+                        ),
+                        key=lambda x: (-x["album_count"], normalize_text(x["name"])),
+                    )[:20]
+            artist["credited_on"] = credited_on
             return artist
 
     def get_album_detail(self, album_id: int) -> dict[str, Any] | None:
@@ -609,10 +796,37 @@ class CatalogMixin:
             tr["tags"] = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT source, name, vote_count FROM tags_genres WHERE entity_type='track' AND entity_id=? ORDER BY vote_count DESC",
+                    """
+                    SELECT MIN(source) AS source, MIN(name) AS name, MAX(vote_count) AS vote_count
+                    FROM tags_genres
+                    WHERE entity_type='track' AND entity_id=?
+                    GROUP BY name_norm
+                    ORDER BY vote_count DESC, name ASC
+                    """,
                     (track_id,),
                 ).fetchall()
             ]
+            # Inherit album styles/genres and artist spotify/MB genres as context for tracks
+            inh_tags: list[dict[str, Any]] = []
+            seen_t = {normalize_text(t["name"]) for t in tr["tags"]}
+            if tr.get("album"):
+                for s in (tr["album"].get("styles") or []) + (tr["album"].get("mb_tags") or []) + (tr["album"].get("genres") or []):
+                    sn = normalize_text(s)
+                    if sn and sn not in seen_t and len(inh_tags) < 8:
+                        seen_t.add(sn)
+                        inh_tags.append({"name": s, "source": "album"})
+            if tr["artists"] and len(inh_tags) < 8:
+                t_aids = [int(a["id"]) for a in tr["artists"]]
+                t_aph = ",".join("?" for _ in t_aids)
+                for r in conn.execute(
+                    f"SELECT name, source FROM tags_genres WHERE entity_type='artist' AND entity_id IN ({t_aph}) AND source IN ('spotify_genre','mb_genre','mb_tag') ORDER BY (source='spotify_genre') DESC, vote_count DESC LIMIT 8",
+                    t_aids,
+                ).fetchall():
+                    sn = normalize_text(r["name"])
+                    if sn and sn not in seen_t and len(inh_tags) < 8:
+                        seen_t.add(sn)
+                        inh_tags.append({"name": r["name"], "source": r["source"]})
+            tr["inherited_tags"] = inh_tags
             tr["work"] = None
             tr["work_credits"] = []
             tr["library_covers"] = []
@@ -651,21 +865,30 @@ class CatalogMixin:
                     (tr["mb_work_id"], track_id),
                 ).fetchall()
                 tr["library_covers"] = [{**dict(r), "match_source": "work"} for r in cov_rows]
+
+            # External Spotify covers (confirmed MB Work first, then Spotify same-title matches)
+            base_norm = normalize_text(clean_track_title(tr.get("title")))
+            cache_keys = [k for k in (tr.get("mb_work_id"), f"title:{base_norm}" if base_norm else None) if k]
+            if cache_keys:
+                kph = ",".join("?" for _ in cache_keys)
                 ext_rows = conn.execute(
-                    """
+                    f"""
                     SELECT * FROM work_covers_cache
-                    WHERE mb_work_id=? AND spotify_track_id IS NOT NULL
-                    ORDER BY artist_name
+                    WHERE mb_work_id IN ({kph}) AND spotify_track_id IS NOT NULL AND spotify_track_id != ?
+                    GROUP BY spotify_track_id
+                    ORDER BY (CASE WHEN mb_recording_id LIKE 'sp_title:%' THEN 1 ELSE 0 END) ASC, artist_name ASC
                     """,
-                    (tr["mb_work_id"],),
+                    (*cache_keys, tr.get("spotify_id") or ""),
                 ).fetchall()
-                tr["external_covers"] = [dict(r) for r in ext_rows]
+                tr["external_covers"] = [
+                    {**dict(r), "match_source": "title" if str(r["mb_recording_id"]).startswith("sp_title:") else "work"}
+                    for r in ext_rows
+                ]
 
             # Fallback: same cleaned base title by other artists (or other studio/live versions) in local library
             existing_cov_ids = {c["id"] for c in tr["library_covers"]}
             existing_cov_ids.add(track_id)
             own_artist_ids = {a["id"] for a in tr.get("artists", [])}
-            base_norm = normalize_text(clean_track_title(tr.get("title")))
             if base_norm and len(base_norm) >= 3:
                 title_rows = conn.execute(
                     """
@@ -751,7 +974,7 @@ class CatalogMixin:
                 """
                 SELECT al.*, GROUP_CONCAT(DISTINCT c.role) AS roles
                 FROM credits c
-                JOIN albums al ON c.entity_type='album' AND c.entity_id=CAST(al.id AS TEXT)
+                JOIN albums al ON c.entity_type='album' AND al.id=CAST(c.entity_id AS INTEGER)
                 WHERE c.person_id=?
                 GROUP BY al.id
                 ORDER BY COALESCE(al.original_year, al.spotify_year, 0) DESC
@@ -764,7 +987,7 @@ class CatalogMixin:
                 SELECT t.id, t.title, t.duration_ms, t.spotify_url, al.id AS album_id, al.title AS album_title, al.cover_url,
                        GROUP_CONCAT(DISTINCT c.role) AS roles
                 FROM credits c
-                JOIN tracks t ON c.entity_type='track' AND c.entity_id=CAST(t.id AS TEXT)
+                JOIN tracks t ON c.entity_type='track' AND t.id=CAST(c.entity_id AS INTEGER)
                 JOIN albums al ON al.id=t.album_id
                 WHERE c.person_id=?
                 GROUP BY t.id
@@ -823,7 +1046,7 @@ class CatalogMixin:
 
             _apply_label_tags(genres, ("discogs_genre",))
             _apply_label_tags(styles, ("discogs_style",))
-            _apply_label_tags(mb_tags, ("musicbrainz",))
+            _apply_label_tags(mb_tags, ("mb_tag", "mb_genre", "spotify_genre"))
 
             clean_countries = [c.strip().upper() for c in (countries or []) if c and c.strip()]
             if clean_countries:
@@ -926,35 +1149,129 @@ class CatalogMixin:
 
             return {"total": total, "items": items}
 
-    def list_people(self, q: str = "", role_category: str = "", limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    def list_people(
+        self,
+        q: str = "",
+        role_category: str = "",
+        role: str = "",
+        genres: list[str] | None = None,
+        styles: list[str] | None = None,
+        mb_tags: list[str] | None = None,
+        tag_mode: str = "OR",
+        year_min: int | str | None = None,
+        year_max: int | str | None = None,
+        min_credits: int | str | None = None,
+        sort: str = "credits_desc",
+        limit: int = 120,
+        offset: int = 0,
+    ) -> dict[str, Any]:
         with self.session() as conn:
             where = ["1=1"]
             args: list[Any] = []
-            if q:
+            if q and q.strip():
                 where.append("p.name_norm LIKE ?")
                 args.append(f"%{normalize_text(q)}%")
-            if role_category:
+            if role_category and role_category.strip():
                 where.append("c.role_category = ?")
-                args.append(role_category)
+                args.append(role_category.strip())
+            if role and role.strip():
+                where.append("LOWER(c.role) LIKE ?")
+                args.append(f"%{role.strip().lower()}%")
+
+            def _apply_people_tags(vals: list[str] | None, sources: tuple[str, ...]) -> None:
+                clean = [normalize_text(v) for v in (vals or []) if v and v.strip()]
+                if not clean:
+                    return
+                src_ph = ",".join("?" for _ in sources)
+                if (tag_mode or "OR").upper() == "AND":
+                    for v in clean:
+                        where.append(
+                            f"EXISTS (SELECT 1 FROM credits c2 "
+                            f"LEFT JOIN tracks t2 ON c2.entity_type='track' AND t2.id=CAST(c2.entity_id AS INTEGER) "
+                            f"JOIN tags_genres tg2 ON tg2.entity_type='album' "
+                            f"  AND tg2.entity_id=CASE WHEN c2.entity_type='album' THEN CAST(c2.entity_id AS INTEGER) ELSE t2.album_id END "
+                            f"WHERE c2.person_id=p.id AND tg2.source IN ({src_ph}) AND tg2.name_norm=?)"
+                        )
+                        args.extend(list(sources) + [v])
+                else:
+                    v_ph = ",".join("?" for _ in clean)
+                    where.append(
+                        f"EXISTS (SELECT 1 FROM credits c2 "
+                        f"LEFT JOIN tracks t2 ON c2.entity_type='track' AND t2.id=CAST(c2.entity_id AS INTEGER) "
+                        f"JOIN tags_genres tg2 ON tg2.entity_type='album' "
+                        f"  AND tg2.entity_id=CASE WHEN c2.entity_type='album' THEN CAST(c2.entity_id AS INTEGER) ELSE t2.album_id END "
+                        f"WHERE c2.person_id=p.id AND tg2.source IN ({src_ph}) AND tg2.name_norm IN ({v_ph}))"
+                    )
+                    args.extend(list(sources) + clean)
+
+            _apply_people_tags(genres, ("discogs_genre",))
+            _apply_people_tags(styles, ("discogs_style",))
+            _apply_people_tags(mb_tags, ("mb_tag", "mb_genre", "spotify_genre"))
+
+            if year_min not in (None, ""):
+                where.append("COALESCE(al.original_year, al.spotify_year) >= ?")
+                args.append(int(year_min))
+            if year_max not in (None, ""):
+                where.append("COALESCE(al.original_year, al.spotify_year) <= ?")
+                args.append(int(year_max))
+
             wsql = " AND ".join(where)
-            rows = conn.execute(
-                f"""
-                SELECT p.*, COUNT(DISTINCT c.entity_type || ':' || c.entity_id) AS credit_count,
-                       GROUP_CONCAT(DISTINCT c.role_category) AS categories
+            having_sql = ""
+            having_args: list[Any] = []
+            if min_credits not in (None, ""):
+                mc = max(0, int(min_credits))
+                if mc > 0:
+                    having_sql = "HAVING COUNT(DISTINCT c.entity_type || ':' || c.entity_id) >= ?"
+                    having_args.append(mc)
+
+            order_map = {
+                "credits_desc": "credit_count DESC, p.name_norm ASC",
+                "credits_asc": "credit_count ASC, p.name_norm ASC",
+                "name_asc": "p.name_norm ASC",
+                "year_desc": "COALESCE(max_year, 0) DESC, credit_count DESC, p.name_norm ASC",
+                "year_asc": "COALESCE(min_year, 9999) ASC, credit_count DESC, p.name_norm ASC",
+            }
+            order_sql = order_map.get(sort, order_map["credits_desc"])
+
+            # Bug note (2026-11): Never compare c.entity_id = CAST(tr.id AS TEXT); wrapping
+            # the INTEGER PRIMARY KEY disables SQLite index lookup and caused 56-75s full scans.
+            # Always cast the TEXT side (tr.id = CAST(c.entity_id AS INTEGER)).
+            base_from = """
                 FROM people p
                 JOIN credits c ON c.person_id=p.id
+                LEFT JOIN tracks tr ON c.entity_type='track' AND tr.id=CAST(c.entity_id AS INTEGER)
+                LEFT JOIN albums al ON al.id=CASE WHEN c.entity_type='album' THEN CAST(c.entity_id AS INTEGER) ELSE tr.album_id END
+            """
+            total = conn.execute(
+                f"""
+                SELECT COUNT(*) FROM (
+                    SELECT p.id
+                    {base_from}
+                    WHERE {wsql}
+                    GROUP BY p.id
+                    {having_sql}
+                )
+                """,
+                args + having_args,
+            ).fetchone()[0]
+
+            rows = conn.execute(
+                f"""
+                SELECT p.*,
+                       COUNT(DISTINCT c.entity_type || ':' || c.entity_id) AS credit_count,
+                       GROUP_CONCAT(DISTINCT c.role_category) AS categories,
+                       MIN(COALESCE(al.original_year, al.spotify_year)) AS min_year,
+                       MAX(COALESCE(al.original_year, al.spotify_year)) AS max_year
+                {base_from}
                 WHERE {wsql}
                 GROUP BY p.id
-                ORDER BY credit_count DESC, p.name_norm ASC
+                {having_sql}
+                ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
-                args + [limit, offset],
+                args + having_args + [limit, offset],
             ).fetchall()
-            total = conn.execute(
-                f"SELECT COUNT(DISTINCT p.id) FROM people p JOIN credits c ON c.person_id=p.id WHERE {wsql}",
-                args,
-            ).fetchone()[0]
-            return {"total": total, "items": [dict(r) for r in rows]}
+            return {"total": total, "limit": limit, "offset": offset, "items": [dict(r) for r in rows]}
 
     def search_local(self, q: str, limit: int = 12) -> dict[str, Any]:
         qn = f"%{normalize_text(q)}%"

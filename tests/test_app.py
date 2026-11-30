@@ -237,12 +237,81 @@ class TestCoreLogicAndHygiene(unittest.TestCase):
         lab = self.db.get_label_detail(lid)
         self.assertEqual(len(lab["albums"]), 1)
 
-        # Artist network & shortest path via shared label 'Philips'
-        net = self.db.get_artist_network(self.ids["art1"])
-        self.assertTrue(any(e["target"] == self.ids["art2"] for e in net["edges"]))
-        path = self.db.find_artist_path(self.ids["art1"], self.ids["art2"])
-        self.assertTrue(path["found"])
-        self.assertEqual(len(path["steps"]), 2)
+    def test_artist_default_sort_collaborators_and_local_artist(self) -> None:
+        # Default artist sort should be begin_desc (most recent first)
+        with self.db.session() as conn:
+            conn.execute("UPDATE artists SET begin_date='1965' WHERE id=?", (self.ids["art1"],))
+            conn.execute("UPDATE artists SET begin_date='1978' WHERE id=?", (self.ids["art2"],))
+        res = self.db.query_artists({"scope": "library"})
+        self.assertEqual([a["id"] for a in res["items"][:2]], [self.ids["art2"], self.ids["art1"]])
+
+        # Collaborators should include expandable shared_albums list
+        with self.db.session() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO album_artists (album_id, artist_id, position) VALUES (?, ?, 1)",
+                (self.ids["alb1"], self.ids["art2"]),
+            )
+        detail = self.db.get_artist_detail(self.ids["art1"])
+        self.assertIsNotNone(detail)
+        collab = next((c for c in detail["collaborators"] if c["id"] == self.ids["art2"]), None)
+        self.assertIsNotNone(collab)
+        self.assertGreaterEqual(collab["album_count"], 2)
+        self.assertEqual(len(collab["shared_albums"]), collab["album_count"])
+        self.assertIn(self.ids["alb1"], [al["id"] for al in collab["shared_albums"]])
+
+        # Local artist creation without Spotify profile + later merge when Spotify profile appears
+        local_id = self.db.upsert_artist_local(
+            "Artista Sem Spotify",
+            mbid="11111111-2222-3333-4444-555555555555",
+            discogs_id=77777,
+        )
+        local_detail = self.db.get_artist_detail(local_id)
+        self.assertIsNotNone(local_detail)
+        self.assertIsNone(local_detail["spotify_id"])
+        self.assertEqual(local_detail["mbid"], "11111111-2222-3333-4444-555555555555")
+
+        merged_id = self.db.upsert_artist_spotify({"id": "sp_later_1", "name": "Artista Sem Spotify"})
+        self.assertEqual(merged_id, local_id)
+        merged_detail = self.db.get_artist_detail(local_id)
+        self.assertEqual(merged_detail["spotify_id"], "sp_later_1")
+
+    def test_spotify_genres_inheritance_and_cross_artist_credits(self) -> None:
+        # Ingest Spotify genres on art1
+        self.db.upsert_artist_spotify(
+            {"id": "sp_art_1", "name": "Artista A", "genres": ["pagode", "samba"]},
+            in_library=True,
+        )
+        facets = self.db.get_facets("library")
+        self.assertTrue(any(t["name_norm"] == "pagode" for t in facets["mb_tags"]))
+
+        # Album query inherits artist's spotify_genre ('pagode')
+        alb_res = self.db.query_albums({"scope": "library", "mb_tags": ["pagode"]})
+        self.assertIn(self.ids["alb1"], [a["id"] for a in alb_res["items"]])
+
+        # Track detail inherits genre context
+        tr_detail = self.db.get_track_detail(self.ids["tr1"])
+        self.assertTrue(any(t["name"].lower() == "pagode" for t in tr_detail["inherited_tags"]))
+
+        # Cross-artist credits: art1 credited as Producer on art3's album (alb3)
+        with self.db.session() as conn:
+            alb3 = conn.execute(
+                "INSERT INTO albums (spotify_id, title, title_norm, original_year, spotify_year, total_tracks, in_library, updated_at) "
+                "VALUES ('sp_alb_3', 'Disco Terceiro', 'disco terceiro', 1980, 1980, 8, 1, 1000)"
+            ).lastrowid
+            conn.execute("INSERT INTO album_artists (album_id, artist_id, position) VALUES (?, ?, 0)", (alb3, self.ids["art3"]))
+            pid = conn.execute(
+                "INSERT INTO people (name, name_norm, spotify_artist_id) VALUES ('Artista A', 'artista a', 'sp_art_1')"
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO credits (person_id, entity_type, entity_id, role, role_category, source) VALUES (?, 'album', ?, 'Producer', 'Production', 'discogs')",
+                (pid, str(alb3)),
+            )
+        ar1 = self.db.get_artist_detail(self.ids["art1"])
+        cred = next((c for c in ar1["credited_on"] if c["id"] == self.ids["art3"]), None)
+        self.assertIsNotNone(cred)
+        self.assertEqual(cred["album_count"], 1)
+        self.assertEqual(cred["shared_albums"][0]["id"], alb3)
+        self.assertIn("Producer", cred["roles_summary"])
 
     def test_manual_match_parser_and_override(self) -> None:
         from sync import SyncEngine
@@ -379,15 +448,44 @@ class TestApiEndpoints(AioHTTPTestCase):
         sim = await resp.json()
         self.assertTrue(len(sim["items"]) >= 1)
 
+        # Caminhos Musicais endpoints removed
         resp = await self.client.get("/api/insights/path?from=1&to=2")
-        self.assertEqual(resp.status, 200)
-        path = await resp.json()
-        self.assertTrue(path["found"])
+        self.assertEqual(resp.status, 404)
+        resp = await self.client.get("/api/insights/network/1")
+        self.assertEqual(resp.status, 404)
 
         resp = await self.client.get("/api/artists?styles=MPB&countries=BR&year_min=1970&year_max=1979")
         self.assertEqual(resp.status, 200)
         ar_res = await resp.json()
         self.assertEqual(ar_res["total"], 2)
+
+    async def test_people_filters_and_pagination(self) -> None:
+        db = self.app[DB_KEY]
+        with db.session() as conn:
+            p1 = conn.execute("INSERT INTO people (name, name_norm) VALUES ('Produtor A', 'produtor a')").lastrowid
+            p2 = conn.execute("INSERT INTO people (name, name_norm) VALUES ('Engenheiro B', 'engenheiro b')").lastrowid
+            conn.execute(
+                "INSERT INTO credits (person_id, entity_type, entity_id, role, role_category, source) VALUES (?, 'album', '1', 'Producer', 'Production', 'discogs')",
+                (p1,),
+            )
+            conn.execute(
+                "INSERT INTO credits (person_id, entity_type, entity_id, role, role_category, source) VALUES (?, 'album', '2', 'Mastering', 'Engineering', 'discogs')",
+                (p2,),
+            )
+
+        resp = await self.client.get("/api/people?role=prod&category=Production&styles=MPB&year_min=1970&year_max=1979")
+        self.assertEqual(resp.status, 200)
+        data = await resp.json()
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["items"][0]["name"], "Produtor A")
+
+        # Pagination: limit=1, offset=1
+        resp = await self.client.get("/api/people?sort=name_asc&limit=1&offset=1")
+        self.assertEqual(resp.status, 200)
+        page2 = await resp.json()
+        self.assertGreaterEqual(page2["total"], 2)
+        self.assertEqual(len(page2["items"]), 1)
+        self.assertEqual(page2["offset"], 1)
 
 
 if __name__ == "__main__":

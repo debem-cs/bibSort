@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import re
 import sys
 import webbrowser
 from typing import Any
@@ -80,7 +81,20 @@ def create_app(db_path=DB_PATH) -> web.Application:
     # Static / Index
     # ------------------------------------------------------------------
     async def handle_index(_request: web.Request) -> web.StreamResponse:
-        return web.FileResponse(STATIC_DIR / "index.html")
+        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        # Bust browser cache automatically using each static file's mtime
+        def _bust(m: re.Match[str]) -> str:
+            fname = m.group(1)
+            fpath = STATIC_DIR / fname
+            ver = int(fpath.stat().st_mtime) if fpath.exists() else 0
+            return f'/static/{fname}?v={ver}'
+
+        html = re.sub(r'/static/([a-zA-Z0-9._-]+)(?:\?[^"\']*)?', _bust, html)
+        return web.Response(
+            text=html,
+            content_type="text/html",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
 
     # ------------------------------------------------------------------
     # Stats & Facets
@@ -157,7 +171,7 @@ def create_app(db_path=DB_PATH) -> web.Application:
             "styles": _split_csv(q.get("styles")),
             "mb_tags": _split_csv(q.get("mb_tags")),
             "tag_mode": q.get("tag_mode", "OR"),
-            "sort": q.get("sort", "name_asc"),
+            "sort": q.get("sort", "begin_desc"),
             "limit": q.get("limit", 60),
             "offset": q.get("offset", 0),
         }
@@ -185,6 +199,11 @@ def create_app(db_path=DB_PATH) -> web.Application:
         detail = db.get_artist_detail(artist_id)
         return web.json_response(detail or {"error": "Artist not found"})
 
+    async def handle_artist_external_credits(request: web.Request) -> web.Response:
+        artist_id = int(request.match_info["id"])
+        items = await engine.find_artist_external_credits_on_spotify(artist_id)
+        return web.json_response({"items": items})
+
     async def handle_artist_similar(request: web.Request) -> web.Response:
         artist_id = int(request.match_info["id"])
         limit = int(request.query.get("limit", 12))
@@ -202,7 +221,7 @@ def create_app(db_path=DB_PATH) -> web.Application:
             discogs_id=int(discogs_id) if discogs_id else None,
         )
         if not aid:
-            return web.json_response({"ok": False, "error": "Artista não encontrado no Spotify."}, status=404)
+            return web.json_response({"ok": False, "error": "Nome de artista inválido."}, status=400)
         return web.json_response({"ok": True, "artist_id": aid})
 
     async def handle_artist_manual_match(request: web.Request) -> web.Response:
@@ -284,11 +303,25 @@ def create_app(db_path=DB_PATH) -> web.Application:
         return web.json_response(detail)
 
     async def handle_people(request: web.Request) -> web.Response:
-        q = request.query.get("q", "")
-        cat = request.query.get("category", "")
-        limit = int(request.query.get("limit", 100))
-        offset = int(request.query.get("offset", 0))
-        return web.json_response(db.list_people(q=q, role_category=cat, limit=limit, offset=offset))
+        q = request.query
+        return web.json_response(
+            await asyncio.to_thread(
+                db.list_people,
+                q=q.get("q", ""),
+                role_category=q.get("category", ""),
+                role=q.get("role", ""),
+                genres=_split_csv(q.get("genres")),
+                styles=_split_csv(q.get("styles")),
+                mb_tags=_split_csv(q.get("mb_tags")),
+                tag_mode=q.get("tag_mode", "OR"),
+                year_min=q.get("year_min"),
+                year_max=q.get("year_max"),
+                min_credits=q.get("min_credits"),
+                sort=q.get("sort", "credits_desc"),
+                limit=min(int(q.get("limit", 120)), 200),
+                offset=max(int(q.get("offset", 0)), 0),
+            )
+        )
 
     async def handle_person_detail(request: web.Request) -> web.Response:
         pid = int(request.match_info["id"])
@@ -743,32 +776,10 @@ def create_app(db_path=DB_PATH) -> web.Application:
         return web.json_response({"started": True, "sync": engine.status})
 
     # ------------------------------------------------------------------
-    # Library Insights (Geography, Timeline) & Artist Connections Graph
+    # Library Insights (Geography, Timeline)
     # ------------------------------------------------------------------
     async def handle_insights(_request: web.Request) -> web.Response:
         return web.json_response(await asyncio.to_thread(db.get_library_insights))
-
-    async def handle_insights_network(request: web.Request) -> web.Response:
-        artist_id = int(request.match_info["id"])
-        limit = int(request.query.get("limit", 18))
-        include_labels = request.query.get("include_labels") == "1"
-        kinds = _split_csv(request.query.get("kinds")) or None
-        return web.json_response(
-            await asyncio.to_thread(
-                db.get_artist_network,
-                artist_id,
-                limit=limit,
-                include_labels=include_labels,
-                kinds=kinds,
-            )
-        )
-
-    async def handle_insights_path(request: web.Request) -> web.Response:
-        src = int(request.query.get("from", 0))
-        dst = int(request.query.get("to", 0))
-        if not src or not dst:
-            return web.json_response({"ok": False, "error": "Informe os dois artistas (from e to)."}, status=400)
-        return web.json_response(await asyncio.to_thread(db.find_artist_path, src, dst))
 
     async def handle_sync_events(request: web.Request) -> web.StreamResponse:
         resp = web.StreamResponse(
@@ -797,6 +808,13 @@ def create_app(db_path=DB_PATH) -> web.Application:
             engine.unsubscribe(q)
         return resp
 
+    async def _no_cache_static(request: web.Request, response: web.StreamResponse) -> None:
+        if request.path == "/" or request.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+
+    app.on_response_prepare.append(_no_cache_static)
+
     # Routes
     app.router.add_get("/", handle_index)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
@@ -812,6 +830,7 @@ def create_app(db_path=DB_PATH) -> web.Application:
     app.router.add_post("/api/artists/{id:\\d+}/enrich", handle_artist_enrich)
     app.router.add_post("/api/artists/{id:\\d+}/match", handle_artist_manual_match)
     app.router.add_post("/api/artists/{id:\\d+}/discography", handle_artist_discography)
+    app.router.add_post("/api/artists/{id:\\d+}/external-credits", handle_artist_external_credits)
     app.router.add_post("/api/artists/open-related", handle_open_related_artist)
     app.router.add_get("/api/tracks/{id:\\d+}", handle_track_detail)
     app.router.add_post("/api/tracks/{id:\\d+}/enrich", handle_track_enrich)
@@ -828,8 +847,6 @@ def create_app(db_path=DB_PATH) -> web.Application:
     app.router.add_post("/api/sync/enrich-scope", handle_sync_enrich_scope)
     app.router.add_get("/api/sync/events", handle_sync_events)
     app.router.add_get("/api/insights", handle_insights)
-    app.router.add_get("/api/insights/network/{id:\\d+}", handle_insights_network)
-    app.router.add_get("/api/insights/path", handle_insights_path)
     app.router.add_get("/api/auth/spotify/status", handle_auth_status)
     app.router.add_post("/api/auth/spotify/start", handle_auth_start)
     app.router.add_get("/callback", handle_oauth_callback)

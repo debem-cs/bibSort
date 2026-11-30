@@ -136,12 +136,21 @@ class DatabaseCore:
         images = sp_artist.get("images") or []
         img = images[0]["url"] if images else None
         sp_url = (sp_artist.get("external_urls") or {}).get("spotify")
+        norm = normalize_text(name)
+        sp_genres = [g.strip() for g in (sp_artist.get("genres") or []) if isinstance(g, str) and g.strip()]
         with self.session() as conn:
             row = conn.execute("SELECT id FROM artists WHERE spotify_id=?", (sp_id,)).fetchone()
+            if not row and norm:
+                row = conn.execute(
+                    "SELECT id FROM artists WHERE spotify_id IS NULL AND name_norm=? LIMIT 1",
+                    (norm,),
+                ).fetchone()
             if row:
+                aid = int(row["id"])
                 conn.execute(
                     """
                     UPDATE artists SET
+                        spotify_id=?,
                         name=?,
                         name_norm=?,
                         image_url=COALESCE(?, image_url),
@@ -151,15 +160,58 @@ class DatabaseCore:
                         updated_at=?
                     WHERE id=?
                     """,
-                    (name, normalize_text(name), img, sp_url, int(in_library), int(followed), now, row["id"]),
+                    (sp_id, name, norm, img, sp_url, int(in_library), int(followed), now, aid),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO artists (spotify_id, name, name_norm, image_url, spotify_url, in_library, followed, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (sp_id, name, norm, img, sp_url, int(in_library), int(followed), now),
+                )
+                aid = int(cur.lastrowid)
+            for g in sp_genres:
+                self.add_tag(conn, "artist", aid, "spotify_genre", g, 1)
+            return aid
+
+    def upsert_artist_local(
+        self,
+        name: str,
+        mbid: str | None = None,
+        discogs_id: int | None = None,
+    ) -> int:
+        """Creates or updates a local artist page without requiring a Spotify profile."""
+        now = int(time.time())
+        clean_name = name.strip() or "Unknown Artist"
+        norm = normalize_text(clean_name)
+        dg_val = int(discogs_id) if discogs_id else None
+        with self.session() as conn:
+            row = None
+            if mbid:
+                row = conn.execute("SELECT id FROM artists WHERE mbid=?", (mbid,)).fetchone()
+            if not row and dg_val:
+                row = conn.execute("SELECT id FROM artists WHERE discogs_id=?", (dg_val,)).fetchone()
+            if not row and norm:
+                row = conn.execute("SELECT id FROM artists WHERE name_norm=? LIMIT 1", (norm,)).fetchone()
+            if row:
+                conn.execute(
+                    """
+                    UPDATE artists SET
+                        mbid=COALESCE(mbid, ?),
+                        discogs_id=COALESCE(discogs_id, ?),
+                        updated_at=?
+                    WHERE id=?
+                    """,
+                    (mbid, dg_val, now, row["id"]),
                 )
                 return int(row["id"])
             cur = conn.execute(
                 """
-                INSERT INTO artists (spotify_id, name, name_norm, image_url, spotify_url, in_library, followed, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO artists (spotify_id, mbid, discogs_id, name, name_norm, in_library, followed, updated_at)
+                VALUES (NULL, ?, ?, ?, ?, 0, 0, ?)
                 """,
-                (sp_id, name, normalize_text(name), img, sp_url, int(in_library), int(followed), now),
+                (mbid, dg_val, clean_name, norm, now),
             )
             return int(cur.lastrowid)
 

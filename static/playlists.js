@@ -92,9 +92,9 @@ function _renderPlaylistsMarkup(container) {
         <div class="section-sub">Explore suas playlists com filtros livres por gênero, estilo, tags, época, país e selo, ou crie playlists inteligentes.</div>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button class="btn btn-primary btn-sm" onclick="openSmartPlaylistModal('filters', null, 'Nova Playlist Inteligente')">+ Criar Playlist Inteligente</button>
-        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('plCompareBox').classList.toggle('hidden')">⇄ Comparar</button>
-        <button class="btn btn-secondary btn-sm" onclick="syncPlaylistsNow()">↻ Sincronizar Playlists</button>
+        <button class="btn btn-primary btn-sm" data-about="action:smart_playlist" onclick="openSmartPlaylistModal('filters', null, 'Nova Playlist Inteligente')">+ Criar Playlist Inteligente</button>
+        <button class="btn btn-ghost btn-sm" data-about="playlist:compare" onclick="document.getElementById('plCompareBox').classList.toggle('hidden')">⇄ Comparar</button>
+        <button class="btn btn-secondary btn-sm" data-about="sync:sp" onclick="syncPlaylistsNow()">↻ Sincronizar Playlists</button>
       </div>
     </div>
 
@@ -126,7 +126,7 @@ function _renderPlaylistsMarkup(container) {
       </div>
     </div>
 
-    <div class="panel-box hidden" id="plCompareBox" style="margin-bottom:16px;">
+    <div class="panel-box hidden" id="plCompareBox" data-about="playlist:compare" style="margin-bottom:16px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
         <h3 style="margin:0;">Comparar Playlists & Músicas Salvas</h3>
         <button class="btn btn-ghost btn-xs" onclick="document.getElementById('plCompareBox').classList.add('hidden')">Fechar</button>

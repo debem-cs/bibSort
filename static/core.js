@@ -36,7 +36,7 @@ const state = {
     styles: [],
     mb_tags: [],
     tag_mode: 'OR',
-    sort: 'name_asc',
+    sort: 'begin_desc',
     offset: 0,
     limit: 60,
   },
@@ -51,6 +51,21 @@ const state = {
     year_max: '',
     min_albums: '',
     sort: 'albums_desc',
+    offset: 0,
+    limit: 120,
+  },
+  peopleFilters: {
+    q: '',
+    role_category: '',
+    role: '',
+    genres: [],
+    styles: [],
+    mb_tags: [],
+    tag_mode: 'OR',
+    year_min: '',
+    year_max: '',
+    min_credits: '',
+    sort: 'credits_desc',
     offset: 0,
     limit: 120,
   },
@@ -162,11 +177,49 @@ function setActiveNav(page) {
       r === page || (page === 'album' && r === 'explore') || ((page === 'playlist' || page === 'saved-tracks') && r === 'playlists')
     );
   });
+  const gearBtn = document.getElementById('btnConfigMenu');
+  if (gearBtn) {
+    gearBtn.classList.toggle('route-active', page === 'settings' || page === 'sync');
+  }
 }
+
+function toggleConfigMenu(ev) {
+  if (ev) ev.stopPropagation();
+  const dd = document.getElementById('configDropdown');
+  const btn = document.getElementById('btnConfigMenu');
+  if (!dd || !btn) return;
+  const open = dd.classList.toggle('hidden') === false;
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  btn.classList.toggle('open', open);
+}
+
+function closeConfigMenu() {
+  const dd = document.getElementById('configDropdown');
+  const btn = document.getElementById('btnConfigMenu');
+  if (!dd || !btn) return;
+  dd.classList.add('hidden');
+  btn.setAttribute('aria-expanded', 'false');
+  btn.classList.remove('open');
+}
+
+document.addEventListener('click', (ev) => {
+  const wrap = document.getElementById('configMenuWrap');
+  if (wrap && !wrap.contains(ev.target)) {
+    closeConfigMenu();
+  }
+});
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') closeConfigMenu();
+});
 
 async function renderCurrentRoute() {
   const { page, param } = parseRoute();
   setActiveNav(page);
+  closeConfigMenu();
+  if (typeof window.aboutInspectorOnRouteChange === 'function') {
+    window.aboutInspectorOnRouteChange(page, param);
+  }
   const content = document.getElementById('appContent');
   try {
     if (page === 'explore') await renderExplore(content);
@@ -222,18 +275,28 @@ function updateSyncUI(data) {
   if (data.stats) state.stats = data.stats;
   const st = state.stats || {};
 
-  document.getElementById('statAlbums').textContent = st.albums_library || 0;
-  document.getElementById('statArtists').textContent = st.artists_followed || 0;
-  document.getElementById('topStatsPill').textContent =
-    `${st.albums_library || 0} álbuns • ${st.artists_followed || 0} artistas seguidos`;
+  const elAlbums = document.getElementById('statAlbums');
+  if (elAlbums) elAlbums.textContent = st.albums_library || 0;
+  const elArtists = document.getElementById('statArtists');
+  if (elArtists) elArtists.textContent = st.artists_followed || 0;
+  const topPill = document.getElementById('topStatsPill');
+  if (topPill) {
+    topPill.textContent = `${st.albums_library || 0} álbuns • ${st.artists_followed || 0} artistas`;
+  }
 
   const mbPct = st.albums_library ? Math.round(((st.albums_enriched_mb || 0) / st.albums_library) * 100) : 0;
   const dgPct = st.albums_library ? Math.round(((st.albums_enriched_dg || 0) / st.albums_library) * 100) : 0;
-  document.getElementById('syncEnrichMeta').textContent = `Enriquecidos — MB: ${mbPct}% • Discogs: ${dgPct}%`;
+  const enrichMeta = document.getElementById('syncEnrichMeta');
+  if (enrichMeta) enrichMeta.textContent = `Enriquecidos — MB: ${mbPct}% • Discogs: ${dgPct}%`;
 
   const badge = document.getElementById('syncBadge');
-  badge.textContent = data.running ? (data.phase || 'Ativo') : (data.phase === 'done' ? 'Concluído' : 'Pronto');
-  badge.classList.toggle('running', !!data.running);
+  if (badge) {
+    badge.textContent = data.running ? (data.phase || 'Ativo') : (data.phase === 'done' ? 'Concluído' : 'Pronto');
+    badge.classList.toggle('running', !!data.running);
+  }
+
+  const syncDot = document.getElementById('configSyncDot');
+  if (syncDot) syncDot.classList.toggle('hidden', !data.running);
 
   let pct = 0;
   if (data.phase === 'spotify' && data.sp_albums_total) {
@@ -247,14 +310,23 @@ function updateSyncUI(data) {
   } else {
     pct = Math.round((mbPct + dgPct) / 2);
   }
-  document.getElementById('syncProgressFill').style.width = `${Math.min(100, pct)}%`;
-  document.getElementById('syncMsg').textContent = data.message || '';
+  const fill = document.getElementById('syncProgressFill');
+  if (fill) fill.style.width = `${Math.min(100, pct)}%`;
+  const msg = document.getElementById('syncMsg');
+  if (msg) msg.textContent = data.message || '';
 
-  document.getElementById('btnSyncAll').classList.toggle('hidden', !!data.running);
+  const btnAll = document.getElementById('btnSyncAll');
+  if (btnAll) btnAll.classList.toggle('hidden', !!data.running);
   const btnEnrich = document.getElementById('btnSyncEnrich');
   if (btnEnrich) btnEnrich.classList.toggle('hidden', !!data.running);
-  document.getElementById('btnSyncSp').classList.toggle('hidden', !!data.running);
-  document.getElementById('btnSyncStop').classList.toggle('hidden', !data.running);
+  const btnSp = document.getElementById('btnSyncSp');
+  if (btnSp) btnSp.classList.toggle('hidden', !!data.running);
+  const btnStop = document.getElementById('btnSyncStop');
+  if (btnStop) btnStop.classList.toggle('hidden', !data.running);
+
+  if (typeof window.aboutInspectorOnSyncUpdate === 'function') {
+    window.aboutInspectorOnSyncUpdate(data, st);
+  }
 
   if (parseRoute().page === 'sync') {
     const el = document.getElementById('appContent');

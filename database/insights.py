@@ -1,4 +1,4 @@
-"""Library insights (geography, timeline), artist similarity, entity link reconciliation, and connection graph."""
+"""Library insights (geography, timeline), artist similarity, and entity link reconciliation."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from database.utils import normalize_text
 
 
 class InsightsMixin:
-    """Analytics, similarity, manual match override, and artist network graph composed into Database."""
+    """Analytics, similarity, and manual match override composed into Database."""
 
     def get_similar_artists(self, artist_id: int, limit: int = 12) -> list[dict[str, Any]]:
         """Finds similar artists inside the local library using Discogs styles, MB tags, labels, credits, and relations."""
@@ -94,25 +94,47 @@ class InsightsMixin:
                 _add(int(r["artist_id"]), 3.0, f"Selo: {r['name']}")
 
             # 5. Shared credited people (producers, musicians, engineers)
-            for r in conn.execute(
-                """
-                WITH my_people AS (
+            # Two-step indexed lookup avoids SQLite co-routine + CAST() index bypass.
+            my_album_ids = [
+                str(r["album_id"])
+                for r in conn.execute(
+                    "SELECT DISTINCT album_id FROM album_artists WHERE artist_id=?",
+                    (artist_id,),
+                ).fetchall()
+            ]
+            my_people: dict[int, str] = {}
+            for i in range(0, len(my_album_ids), 400):
+                chunk = my_album_ids[i : i + 400]
+                ph = ",".join("?" for _ in chunk)
+                for r in conn.execute(
+                    f"""
                     SELECT DISTINCT c.person_id, p.name
-                    FROM album_artists aa
-                    JOIN credits c ON c.entity_type='album' AND c.entity_id=CAST(aa.album_id AS TEXT)
+                    FROM credits c
                     JOIN people p ON p.id=c.person_id
-                    WHERE aa.artist_id=?
-                )
-                SELECT aa2.artist_id, mp.name
-                FROM my_people mp
-                JOIN credits c2 ON c2.entity_type='album' AND c2.person_id=mp.person_id
-                JOIN album_artists aa2 ON CAST(aa2.album_id AS TEXT)=c2.entity_id
-                WHERE aa2.artist_id != ?
-                GROUP BY aa2.artist_id, mp.person_id
-                """,
-                (artist_id, artist_id),
-            ).fetchall():
-                _add(int(r["artist_id"]), 4.0, f"Crédito: {r['name']}")
+                    WHERE c.entity_type='album' AND c.entity_id IN ({ph})
+                    """,
+                    chunk,
+                ).fetchall():
+                    my_people[int(r["person_id"])] = r["name"]
+
+            person_ids = list(my_people.keys())
+            for i in range(0, len(person_ids), 400):
+                chunk = person_ids[i : i + 400]
+                ph = ",".join("?" for _ in chunk)
+                for r in conn.execute(
+                    f"""
+                    SELECT aa2.artist_id, c2.person_id
+                    FROM credits c2
+                    JOIN album_artists aa2 ON aa2.album_id=CAST(c2.entity_id AS INTEGER)
+                    WHERE c2.entity_type='album'
+                      AND c2.person_id IN ({ph})
+                      AND aa2.artist_id != ?
+                    GROUP BY aa2.artist_id, c2.person_id
+                    """,
+                    (*chunk, artist_id),
+                ).fetchall():
+                    pid = int(r["person_id"])
+                    _add(int(r["artist_id"]), 4.0, f"Crédito: {my_people[pid]}")
 
             if not scores:
                 return []
@@ -370,224 +392,3 @@ class InsightsMixin:
             return _run(conn)
         with self.session() as c:
             return _run(c)
-
-    def _build_artist_graph(
-        self,
-        conn: sqlite3.Connection,
-        include_labels: bool = False,
-        allowed_kinds: set[str] | None = None,
-    ) -> dict[int, list[tuple[int, str, str]]]:
-        """Builds adjacency list: artist_id -> list of (neighbor_id, edge_kind, label)."""
-        self.reconcile_entity_links(conn)
-        adj: dict[int, dict[int, tuple[str, str]]] = {}
-        kinds = allowed_kinds or ({"collab", "relation", "credit", "label"} if include_labels else {"collab", "relation", "credit"})
-        priority = {"collab": 0, "relation": 1, "credit": 2, "label": 3}
-
-        def _link(a: int, b: int, kind: str, label: str) -> None:
-            if a == b or kind not in kinds:
-                return
-            for u, v in ((a, b), (b, a)):
-                cur = adj.setdefault(u, {}).get(v)
-                if cur is None or priority.get(kind, 9) < priority.get(cur[0], 9):
-                    adj[u][v] = (kind, label)
-
-        # 1. Direct collaborations on shared albums or tracks (strongest musical link)
-        if "collab" in kinds:
-            for r in conn.execute(
-                """
-                SELECT aa1.artist_id AS a1, aa2.artist_id AS a2, MIN(al.title) AS title, COUNT(DISTINCT aa1.album_id) AS cnt
-                FROM album_artists aa1
-                JOIN album_artists aa2 ON aa2.album_id = aa1.album_id AND aa2.artist_id > aa1.artist_id
-                JOIN albums al ON al.id = aa1.album_id
-                GROUP BY aa1.artist_id, aa2.artist_id
-                """
-            ).fetchall():
-                cnt = int(r["cnt"] or 1)
-                lbl = f"Álbum: {r['title']}" if cnt == 1 else f"{cnt} álbuns juntos ({r['title']})"
-                _link(int(r["a1"]), int(r["a2"]), "collab", lbl)
-
-            for r in conn.execute(
-                """
-                SELECT ta1.artist_id AS a1, ta2.artist_id AS a2, MIN(t.title) AS title, COUNT(DISTINCT ta1.track_id) AS cnt
-                FROM track_artists ta1
-                JOIN track_artists ta2 ON ta2.track_id = ta1.track_id AND ta2.artist_id > ta1.artist_id
-                JOIN tracks t ON t.id = ta1.track_id
-                GROUP BY ta1.artist_id, ta2.artist_id
-                """
-            ).fetchall():
-                cnt = int(r["cnt"] or 1)
-                lbl = f"Faixa: {r['title']}" if cnt == 1 else f"{cnt} faixas juntos ({r['title']})"
-                _link(int(r["a1"]), int(r["a2"]), "collab", lbl)
-
-        # 2. Direct artist relations (member / band / subgroup / collaboration)
-        if "relation" in kinds:
-            for r in conn.execute(
-                "SELECT source_artist_id, target_artist_id, relation_type FROM artist_relations WHERE target_artist_id IS NOT NULL"
-            ).fetchall():
-                rtype = (r["relation_type"] or "relation").replace("_", " ")
-                _link(int(r["source_artist_id"]), int(r["target_artist_id"]), "relation", rtype)
-
-        # 3. Credits: (a) artist directly credited on another artist's album, (b) shared collaborator
-        if "credit" in kinds:
-            for r in conn.execute(
-                """
-                SELECT ar.id AS credited_artist_id, aa.artist_id AS album_artist_id,
-                       MIN(c.role) AS role, COUNT(DISTINCT aa.album_id) AS cnt
-                FROM credits c
-                JOIN people p ON p.id = c.person_id
-                JOIN artists ar ON ar.spotify_id = p.spotify_artist_id
-                JOIN album_artists aa ON CAST(aa.album_id AS TEXT) = c.entity_id
-                WHERE c.entity_type = 'album' AND p.spotify_artist_id IS NOT NULL AND ar.id != aa.artist_id
-                GROUP BY ar.id, aa.artist_id
-                """
-            ).fetchall():
-                lbl = f"Crédito: {r['role']}"
-                _link(int(r["credited_artist_id"]), int(r["album_artist_id"]), "credit", lbl)
-
-            person_artists: dict[int, tuple[str, list[int]]] = {}
-            for r in conn.execute(
-                """
-                SELECT c.person_id, p.name, aa.artist_id
-                FROM credits c
-                JOIN people p ON p.id = c.person_id
-                JOIN album_artists aa ON CAST(aa.album_id AS TEXT) = c.entity_id
-                WHERE c.entity_type = 'album'
-                GROUP BY c.person_id, aa.artist_id
-                """
-            ).fetchall():
-                pid = int(r["person_id"])
-                entry = person_artists.setdefault(pid, (r["name"], []))
-                if len(entry[1]) < 20:
-                    entry[1].append(int(r["artist_id"]))
-            for pname, aids in person_artists.values():
-                if 2 <= len(aids) <= 15:
-                    for i in range(len(aids)):
-                        for j in range(i + 1, len(aids)):
-                            _link(aids[i], aids[j], "credit", f"Comum: {pname}")
-
-        # 4. Optional shared labels
-        if include_labels and "label" in kinds:
-            label_artists: dict[int, tuple[str, list[int]]] = {}
-            for r in conn.execute(
-                """
-                SELECT abl.label_id, l.name, aa.artist_id
-                FROM album_labels abl
-                JOIN labels l ON l.id = abl.label_id
-                JOIN album_artists aa ON aa.album_id = abl.album_id
-                GROUP BY abl.label_id, aa.artist_id
-                """
-            ).fetchall():
-                lid = int(r["label_id"])
-                entry = label_artists.setdefault(lid, (r["name"], []))
-                if len(entry[1]) < 20:
-                    entry[1].append(int(r["artist_id"]))
-            for lname, aids in label_artists.values():
-                if 2 <= len(aids) <= 16:
-                    for i in range(len(aids)):
-                        for j in range(i + 1, len(aids)):
-                            _link(aids[i], aids[j], "label", f"Selo: {lname}")
-
-        return {k: [(nb, v[0], v[1]) for nb, v in nbs.items()] for k, nbs in adj.items()}
-
-    def get_artist_network(
-        self,
-        artist_id: int,
-        limit: int = 18,
-        include_labels: bool = False,
-        kinds: list[str] | None = None,
-    ) -> dict[str, Any]:
-        allowed = set(kinds) if kinds else None
-        with self.session() as conn:
-            adj = self._build_artist_graph(conn, include_labels=include_labels, allowed_kinds=allowed)
-            all_neighbors = adj.get(artist_id, [])
-            counts_by_kind: dict[str, int] = {}
-            for _, k, _ in all_neighbors:
-                counts_by_kind[k] = counts_by_kind.get(k, 0) + 1
-
-            priority = {"collab": 0, "relation": 1, "credit": 2, "label": 3}
-            all_neighbors.sort(key=lambda x: (priority.get(x[1], 9), x[2]))
-            neighbors = all_neighbors[:limit]
-
-            node_ids = [artist_id] + [nb for nb, _, _ in neighbors]
-            node_set = set(node_ids)
-            ph = ",".join("?" for _ in node_ids)
-            info = {
-                int(r["id"]): dict(r)
-                for r in conn.execute(
-                    f"SELECT id, name, image_url, country, artist_type FROM artists WHERE id IN ({ph})",
-                    node_ids,
-                ).fetchall()
-            }
-
-            # Include edges from center AND edges between neighbors (reveals musical scenes/clusters!)
-            edges: list[dict[str, Any]] = []
-            seen_pairs: set[tuple[int, int]] = set()
-            for u in node_ids:
-                if u not in info:
-                    continue
-                for v, kind, label in adj.get(u, []):
-                    if v not in node_set or v not in info:
-                        continue
-                    pair = (min(u, v), max(u, v))
-                    if pair in seen_pairs:
-                        continue
-                    seen_pairs.add(pair)
-                    edges.append({"source": u, "target": v, "kind": kind, "label": label})
-
-        nodes = [info[nid] for nid in node_ids if nid in info]
-        return {
-            "center_id": artist_id,
-            "nodes": nodes,
-            "edges": edges,
-            "counts_by_kind": counts_by_kind,
-            "total_neighbors": len(all_neighbors),
-        }
-
-    def find_artist_path(self, source_id: int, target_id: int, max_depth: int = 4) -> dict[str, Any]:
-        from collections import deque
-
-        if source_id == target_id:
-            with self.session() as conn:
-                r = conn.execute("SELECT id, name, image_url, country FROM artists WHERE id=?", (source_id,)).fetchone()
-            return {"found": bool(r), "steps": [dict(r)] if r else [], "edges": []}
-
-        with self.session() as conn:
-            adj = self._build_artist_graph(conn, include_labels=True)
-            visited = {source_id}
-            queue: deque[tuple[int, list[int], list[dict[str, Any]]]] = deque([(source_id, [source_id], [])])
-            found_nodes: list[int] | None = None
-            found_edges: list[dict[str, Any]] = []
-
-            while queue:
-                curr, path_nodes, path_edges = queue.popleft()
-                if len(path_edges) >= max_depth:
-                    continue
-                for nb, kind, label in adj.get(curr, []):
-                    if nb in visited:
-                        continue
-                    new_nodes = path_nodes + [nb]
-                    new_edges = path_edges + [{"from": curr, "to": nb, "kind": kind, "label": label}]
-                    if nb == target_id:
-                        found_nodes = new_nodes
-                        found_edges = new_edges
-                        queue.clear()
-                        break
-                    visited.add(nb)
-                    queue.append((nb, new_nodes, new_edges))
-
-            if not found_nodes:
-                return {"found": False, "steps": [], "edges": []}
-
-            ph = ",".join("?" for _ in found_nodes)
-            info = {
-                int(r["id"]): dict(r)
-                for r in conn.execute(
-                    f"SELECT id, name, image_url, country FROM artists WHERE id IN ({ph})",
-                    found_nodes,
-                ).fetchall()
-            }
-        return {
-            "found": True,
-            "steps": [info[nid] for nid in found_nodes if nid in info],
-            "edges": found_edges,
-        }

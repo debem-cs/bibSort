@@ -47,9 +47,9 @@ async function renderExplore(container) {
         <div class="section-sub">Combine gêneros/estilos (Discogs), época original, país/cidade e tags (MusicBrainz) sobre sua biblioteca do Spotify.</div>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button class="btn btn-secondary btn-sm" onclick="spinRandomAlbum()" title="Sortear um álbum respeitando os filtros ativos">↻ O que ouvir agora</button>
-        <button class="btn btn-primary btn-sm" onclick="openSmartPlaylistModal('filters', null, 'Playlist dos Filtros')">+ Criar Playlist</button>
-        <button class="btn btn-ghost btn-sm" onclick="resetFilters()">Limpar filtros</button>
+        <button class="btn btn-secondary btn-sm" data-about="action:random" onclick="spinRandomAlbum()" title="Sortear um álbum respeitando os filtros ativos">↻ O que ouvir agora</button>
+        <button class="btn btn-primary btn-sm" data-about="action:smart_playlist" onclick="openSmartPlaylistModal('filters', null, 'Playlist dos Filtros')">+ Criar Playlist</button>
+        <button class="btn btn-ghost btn-sm" data-about="action:reset_filters" onclick="resetFilters()">Limpar filtros</button>
       </div>
     </div>
 
@@ -356,7 +356,7 @@ function resetArtistFilters() {
     styles: [],
     mb_tags: [],
     tag_mode: 'OR',
-    sort: 'name_asc',
+    sort: 'begin_desc',
     offset: 0,
     limit: 60,
   };
@@ -405,8 +405,8 @@ async function renderArtists(container) {
         <div class="section-sub">Combine países, cidades, gêneros/estilos (Discogs), tags (MusicBrainz), tipo e período de atividade.</div>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button class="btn btn-secondary btn-sm" onclick="spinRandomArtist()" title="Sortear um artista respeitando os filtros ativos">↻ Artista aleatório</button>
-        <button class="btn btn-ghost btn-sm" onclick="resetArtistFilters()">Limpar filtros</button>
+        <button class="btn btn-secondary btn-sm" data-about="action:random" onclick="spinRandomArtist()" title="Sortear um artista respeitando os filtros ativos">↻ Artista aleatório</button>
+        <button class="btn btn-ghost btn-sm" data-about="action:reset_filters" onclick="resetArtistFilters()">Limpar filtros</button>
       </div>
     </div>
 

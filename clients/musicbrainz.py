@@ -43,7 +43,15 @@ class MusicBrainzClient:
         params: dict[str, Any] | None = None,
         cache_entity: str | None = None,
         cache_key: str | None = None,
+        interactive: bool = False,
     ) -> dict[str, Any] | None:
+        """Executes a rate-limited MusicBrainz request with local cache.
+
+        Bug note (2026-11): interactive on-demand lookups (e.g. track Work enrichment)
+        previously inherited the batch timeout (25s) and 4 retries, causing 30-58s stalls
+        on transient MB 503/timeouts under the global 1 req/s lock. Passing interactive=True
+        caps timeout to 12s and retries to 2 without weakening background sync reliability.
+        """
         if cache_entity and cache_key:
             cached = self.db.get_raw_cache("musicbrainz", cache_entity, cache_key)
             if cached is not None:
@@ -53,8 +61,10 @@ class MusicBrainzClient:
         p["fmt"] = "json"
         url = f"{self.BASE_URL}{path}"
         session = await self._get_session()
+        max_attempts = 2 if interactive else 4
+        req_timeout = aiohttp.ClientTimeout(total=12) if interactive else None
 
-        for attempt in range(4):
+        for attempt in range(max_attempts):
             async with self._lock:
                 elapsed = time.monotonic() - self._last_req
                 if elapsed < 1.08:
@@ -62,7 +72,7 @@ class MusicBrainzClient:
                 self._last_req = time.monotonic()
 
             try:
-                async with session.get(url, params=p) as resp:
+                async with session.get(url, params=p, timeout=req_timeout) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         if cache_entity and cache_key:
@@ -73,11 +83,13 @@ class MusicBrainzClient:
                             self.db.set_raw_cache("musicbrainz", cache_entity, cache_key, {"_not_found": True})
                         return None
                     if resp.status in (429, 503):
-                        await asyncio.sleep(2.5 * (attempt + 1))
+                        if attempt + 1 < max_attempts:
+                            await asyncio.sleep((1.5 if interactive else 2.5) * (attempt + 1))
                         continue
                     return None
             except (aiohttp.ClientError, asyncio.TimeoutError):
-                await asyncio.sleep(2.0 * (attempt + 1))
+                if attempt + 1 < max_attempts:
+                    await asyncio.sleep((1.2 if interactive else 2.0) * (attempt + 1))
         return None
 
     async def lookup_url(self, resource_url: str) -> dict[str, Any] | None:
@@ -162,7 +174,7 @@ class MusicBrainzClient:
             return None
         return data
 
-    async def search_recording_by_isrc(self, isrc: str) -> list[dict[str, Any]]:
+    async def search_recording_by_isrc(self, isrc: str, interactive: bool = False) -> list[dict[str, Any]]:
         clean = (isrc or "").strip().upper()
         if not clean:
             return []
@@ -171,10 +183,11 @@ class MusicBrainzClient:
             params={"query": f"isrc:{clean}", "limit": 5},
             cache_entity="search_isrc",
             cache_key=clean,
+            interactive=interactive,
         )
         return (data or {}).get("recordings") or []
 
-    async def search_recording(self, artist: str, title: str) -> list[dict[str, Any]]:
+    async def search_recording(self, artist: str, title: str, interactive: bool = False) -> list[dict[str, Any]]:
         a = artist.replace('"', "").strip()
         t = title.replace('"', "").strip()
         q = f'recording:"{t}" AND artist:"{a}"' if a else f'recording:"{t}"'
@@ -183,32 +196,35 @@ class MusicBrainzClient:
             params={"query": q, "limit": 5},
             cache_entity="search_rec",
             cache_key=f"{a.lower()}::{t.lower()}",
+            interactive=interactive,
         )
         return (data or {}).get("recordings") or []
 
-    async def lookup_recording(self, rec_mbid: str) -> dict[str, Any] | None:
+    async def lookup_recording(self, rec_mbid: str, interactive: bool = False) -> dict[str, Any] | None:
         data = await self._request(
             f"/recording/{rec_mbid}",
-            params={"inc": "artist-rels+work-rels+place-rels+tags+genres+ratings+isrcs"},
+            params={"inc": "artist-credits+artist-rels+work-rels+place-rels+tags+genres+ratings+isrcs"},
             cache_entity="recording",
             cache_key=rec_mbid,
+            interactive=interactive,
         )
         if data and data.get("_not_found"):
             return None
         return data
 
-    async def lookup_work(self, work_mbid: str) -> dict[str, Any] | None:
+    async def lookup_work(self, work_mbid: str, interactive: bool = False) -> dict[str, Any] | None:
         data = await self._request(
             f"/work/{work_mbid}",
             params={"inc": "artist-rels+recording-rels+tags"},
             cache_entity="work",
             cache_key=work_mbid,
+            interactive=interactive,
         )
         if data and data.get("_not_found"):
             return None
         return data
 
-    async def search_work(self, title: str) -> list[dict[str, Any]]:
+    async def search_work(self, title: str, interactive: bool = False) -> list[dict[str, Any]]:
         t = title.replace('"', "").strip()
         if not t:
             return []
@@ -217,5 +233,6 @@ class MusicBrainzClient:
             params={"query": f'work:"{t}"', "limit": 5},
             cache_entity="search_work",
             cache_key=t.lower(),
+            interactive=interactive,
         )
         return (data or {}).get("works") or []
